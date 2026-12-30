@@ -150,6 +150,30 @@ Common causes and fixes:
 - **A router that forwards DNS** (its own resolver points at TelltaleDNS and clients use the router): hand out TelltaleDNS's address in DHCP instead. If you can't, enable the router's EDNS MAC option (dnsmasq `add-mac`) and list the router in `[clients] trust_edns_mac_from` so devices are recognized by MAC.
 - **CoreDNS or another forwarder that can send ECS**: let its clients ask TelltaleDNS directly. If they can't, have it send each client's whole address and list it in `[clients] trust_edns_ecs_from` ([conditions](devices-and-groups.md#groups-and-devices)).
 
+## Leak tests and a second DNS server
+A "DNS leak test" web page has your device look up random names and shows which resolvers' addresses reached the test's own name servers. Behind TelltaleDNS that should be your upstream resolvers: Cloudflare or Quad9 in the result is expected when they are your upstreams, and with a [`recursive://` upstream](encrypted-dns-and-upstreams.md) it is your own public address. TelltaleDNS sends a device's queries only to the upstreams you configure, so another resolver in the list, such as your internet provider's, most often means that some of the device's lookups went around it.
+
+**Why a second DNS server bypasses filtering.** A device that is given two DNS servers need not keep the second as a spare: it may ask either one at any time. A public resolver, your router or your provider's server in the second place therefore gets some lookups while TelltaleDNS is running, and those are not filtered or logged. Hand out TelltaleDNS addresses only. For a spare, run [a second TelltaleDNS node](cluster.md).
+
+**Look at IPv6 too.** A router often hands out DNS servers over IPv6 (router advertisements or DHCPv6), set apart from the DNS server in its IPv4 DHCP settings, and often naming the provider's servers. A device that gets one can use it beside the IPv4 address you set.
+
+To find out what happens:
+1. Run the test, then search the query log for the test site's domain. If the test's lookups from that device are not there, they didn't reach TelltaleDNS. If they are there with the status **refused**, see the access list below.
+2. On the device, list its DNS servers, IPv4 and IPv6: `ipconfig /all` (Windows), `scutil --dns` (macOS), `resolvectl status` (Linux), or the Wi-Fi details on a phone. Also check for a browser's own "secure DNS", Android's Private DNS, a VPN or a relay service: each sends lookups elsewhere.
+3. In the router, set the IPv6 DNS server to TelltaleDNS, or stop it handing one out. A device with no IPv6 DNS server still asks over IPv4, for IPv6 addresses (`AAAA`) as well.
+4. If every lookup is in the query log and was answered by your upstreams, look at how they are reached: a provider can redirect plain `udp://` or `tcp://` queries to its own resolver on the way. `tls://` and `https://` upstreams rule that out.
+
+**Which IPv6 address to hand out.** Use the machine's unique local address (it starts with `fd`), which needs your router to give the network a unique local prefix. By default TelltaleDNS refuses clients that come from a global IPv6 address (one that starts with `2` or `3`), so that it is never an open resolver ([who can query](how-queries-are-answered.md)), and a device that is refused may go on to another server. A device that asks a global address usually comes from a global address. If your network has no unique local prefix, either hand out no IPv6 DNS server, or add your own network's prefix to the access list. The list you write replaces the default one, so keep the ranges you use:
+```toml
+[access]
+allowed_networks = [
+  "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10", "169.254.0.0/16",
+  "127.0.0.0/8", "fc00::/7", "fe80::/10", "::1/128",
+  "2001:db8:1234:5600::/56",   # example: your own prefix (change it if your provider changes it)
+]
+```
+TelltaleDNS listens on IPv4 and IPv6 unless you set `[[listen]]`; if you did, list an IPv6 address there too.
+
 ## Moving from Pi-hole
 `telltale import pihole PATH -o pihole.toml` turns a Pi-hole setup into TelltaleDNS configuration. PATH is a Teleporter export (Settings → Teleporter → Export: a `.zip` from Pi-hole v6, a `.tar.gz` from v5), a `gravity.db`, or a copy of `/etc/pihole`. The output is checked to load before it's written.
 
