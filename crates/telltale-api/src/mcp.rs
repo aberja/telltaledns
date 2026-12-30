@@ -32,6 +32,13 @@ pub const MAX_BYTES: usize = 32 * 1024;
 pub const MAX_BATCH: usize = 16;
 /// The newest cluster events `cluster_status` and its resource return (AGT-009).
 const CLUSTER_EVENTS: usize = 20;
+/// And, of the older ones, the newest `sync_failed` of this many nodes at most: what a failing
+/// sync check sends the reader to.
+const CLUSTER_SYNC_FAILURES: usize = 5;
+/// The newest versions the cluster moved on without that they return, and the changed settings
+/// named in each.
+const CLUSTER_CONFLICTS: usize = 5;
+const CLUSTER_CONFLICT_CHANGES: usize = 20;
 
 /// A tool's REST calls for its arguments: `(result key, GET path with query)`, or why the
 /// arguments are wrong.
@@ -830,7 +837,7 @@ pub fn tools() -> Vec<Tool> {
         },
         Tool {
             name: "cluster_status",
-            description: "Read-only. The cluster as this node sees it: members, roles, epochs, sync lag, versions, health checks, each node's machine (memory, CPU, disk, temperature: the latest sample and its warnings, not the hour of samples behind the web UI's trend lines), each node's maintenance window (until, reason, who), and the 20 newest events (eventsOmitted says how many older ones are left out). On a standalone node it says so and still shows its machine.",
+            description: "Read-only. The cluster as this node sees it: members, roles, epochs, sync lag, versions, health checks, each node's machine (memory, CPU, disk, temperature: the latest sample and its warnings, not the hour of samples behind the web UI's trend lines), each node's maintenance window (until, reason, who), and the 20 newest events, plus, when older than those, a node's newest sync_failed (at most 5 such; eventsOmitted counts what is left out). Of `conflicts` (versions the cluster moved on without), the 5 newest, each naming at most 20 changed settings (conflictsOmitted, changedOmitted). On a standalone node it says so and still shows its machine.",
             input_schema: || json!({"type": "object", "properties": {}, "additionalProperties": false}),
             calls: |_| Ok(vec![("cluster".into(), "/api/v1/cluster".into())]),
         },
@@ -2522,8 +2529,9 @@ fn page_lists(read: &mut Value, args: &Value) -> Result<(), String> {
 
 /// REQ: AGT-009, CLU-008 (GitHub issue #259) — the cluster view as an agent reads it: no hour of
 /// host samples (240 a node, which alone filled most of the 32 KiB; `latest` and its warnings
-/// stay) and the [`CLUSTER_EVENTS`] newest events, with `eventsOmitted` counting the rest. The REST
-/// route keeps both: the web UI draws them.
+/// stay), and the event log and the conflicts, which have no useful bound and sort before the
+/// nodes, cut to the newest ([`compact_events`], [`compact_conflicts`]). The REST route keeps it
+/// all: the web UI draws it.
 fn compact_cluster(view: &mut Value) {
     fn drop_history(host: Option<&mut Value>) {
         if let Some(h) = host.and_then(Value::as_object_mut) {
@@ -2540,14 +2548,61 @@ fn compact_cluster(view: &mut Value) {
             drop_history(n.get_mut("host"));
         }
     }
-    // Newest first, so what is cut off the end is the oldest.
-    let mut omitted = 0;
-    if let Some(Value::Array(events)) = map.get_mut("events") {
-        omitted = events.len().saturating_sub(CLUSTER_EVENTS);
-        events.truncate(CLUSTER_EVENTS);
-    }
+    compact_events(map);
+    compact_conflicts(map);
+}
+
+/// The [`CLUSTER_EVENTS`] newest events (the list is newest first), and each node's newest
+/// `sync_failed` when it is older than those ([`CLUSTER_SYNC_FAILURES`] at most); `eventsOmitted`
+/// counts the others.
+fn compact_events(map: &mut serde_json::Map<String, Value>) {
+    let Some(Value::Array(events)) = map.get_mut("events") else {
+        return;
+    };
+    let total = events.len();
+    let mut failed: Vec<String> = Vec::new();
+    let (mut at, mut older) = (0, 0);
+    events.retain(|e| {
+        let newest = at < CLUSTER_EVENTS;
+        at += 1;
+        let node = field(e, "nodeId");
+        if field(e, "kind") != "sync_failed" || failed.iter().any(|n| n == node) {
+            return newest;
+        }
+        failed.push(node.to_owned());
+        if newest {
+            return true;
+        }
+        older += 1;
+        older <= CLUSTER_SYNC_FAILURES
+    });
+    let omitted = total - events.len();
     if omitted > 0 {
         map.insert("eventsOmitted".into(), json!(omitted));
+    }
+}
+
+/// The [`CLUSTER_CONFLICTS`] newest conflicts (newest first too), each with its first
+/// [`CLUSTER_CONFLICT_CHANGES`] changed settings; `conflictsOmitted` and `changedOmitted` count
+/// the others.
+fn compact_conflicts(map: &mut serde_json::Map<String, Value>) {
+    let Some(Value::Array(conflicts)) = map.get_mut("conflicts") else {
+        return;
+    };
+    let omitted = conflicts.len().saturating_sub(CLUSTER_CONFLICTS);
+    conflicts.truncate(CLUSTER_CONFLICTS);
+    for c in conflicts {
+        let Some(Value::Array(changed)) = c.get_mut("changed") else {
+            continue;
+        };
+        let more = changed.len().saturating_sub(CLUSTER_CONFLICT_CHANGES);
+        changed.truncate(CLUSTER_CONFLICT_CHANGES);
+        if more > 0 {
+            c["changedOmitted"] = json!(more);
+        }
+    }
+    if omitted > 0 {
+        map.insert("conflictsOmitted".into(), json!(omitted));
     }
 }
 
@@ -2605,7 +2660,7 @@ pub fn resources() -> Vec<Resource> {
             uri: "telltale://cluster/status",
             name: "cluster-status",
             title: "Cluster status",
-            description: "The cluster as this node sees it: members, roles, sync, versions, health checks, each node's machine (latest sample), and the 20 newest events (or this node alone).",
+            description: "The cluster as this node sees it: members, roles, sync, versions, health checks, each node's machine (latest sample), the newest events, and the newest conflicts (or this node alone).",
             reads: &[
                 ("cluster", "/api/v1/cluster"),
                 ("system", "/api/v1/system/info"),

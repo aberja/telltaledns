@@ -1041,7 +1041,7 @@
       "openWorldHint": false,
       "readOnlyHint": true
     },
-    "description": "Read-only. The cluster as this node sees it: members, roles, epochs, sync lag, versions, health checks, each node's machine (memory, CPU, disk, temperature: the latest sample and its warnings, not the hour of samples behind the web UI's trend lines), each node's maintenance window (until, reason, who), and the 20 newest events (eventsOmitted says how many older ones are left out). On a standalone node it says so and still shows its machine.",
+    "description": "Read-only. The cluster as this node sees it: members, roles, epochs, sync lag, versions, health checks, each node's machine (memory, CPU, disk, temperature: the latest sample and its warnings, not the hour of samples behind the web UI's trend lines), each node's maintenance window (until, reason, who), and the 20 newest events, plus, when older than those, a node's newest sync_failed (at most 5 such; eventsOmitted counts what is left out). Of `conflicts` (versions the cluster moved on without), the 5 newest, each naming at most 20 changed settings (conflictsOmitted, changedOmitted). On a standalone node it says so and still shows its machine.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {},

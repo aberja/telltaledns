@@ -336,7 +336,7 @@ For agents that start their tools as a subprocess, use the stdio transport. It r
 | `new_domains` | domains devices contacted for the first time, with DGA scores |
 | `vqlog` | any count, top list, percentile, or time series over the query log, in one query (needs `querylog:read`; below) |
 | `traffic_changes` | what caused a jump: the clients and names that added the most queries in a stretch, against the four stretches before it (needs `querylog:read`; [What caused this?](monitoring.md#what-caused-this)) |
-| `cluster_status` | members, roles, sync, versions, checks, each node's machine now (latest sample and warnings), its maintenance window, and the 20 newest events (`eventsOmitted` counts the older ones). The hour of host samples and the whole event log are on `GET /api/v1/cluster` |
+| `cluster_status` | members, roles, sync, versions, checks, each node's machine now (latest sample and warnings), its maintenance window, the 20 newest events (and each node's newest `sync_failed` when older than those, at most 5; `eventsOmitted` counts the rest), and the 5 newest versions under conflicts with at most 20 changed settings each (`conflictsOmitted`, `changedOmitted`). The hour of host samples, the whole event log and every conflict are on `GET /api/v1/cluster` |
 | `list_annotations` | what changed and when: every node's [change markers](monitoring.md#change-markers), newest first (needs `analytics:read`) |
 | `annotate` | leave a note on every time chart (needs `ops:annotate`; changes at once, audited) |
 | `start_maintenance`, `end_maintenance` | put a node in [maintenance](safe-changes.md#taking-a-node-down-for-maintenance) for up to 2 hours (not ready, still answering, alerts paused), or end it (needs `ops:maintenance`; changes at once, audited) |
@@ -392,7 +392,7 @@ mcp_provider = "keycloak"            # one of your [[auth.oidc.provider]] ids
 
 | Resource | What it holds |
 |---|---|
-| `telltale://cluster/status` | members, roles, sync, versions, checks, each node's machine now, the 20 newest events |
+| `telltale://cluster/status` | members, roles, sync, versions, checks, each node's machine now, the newest events and conflicts |
 | `telltale://config` | the running configuration without secrets (a header's value, a plugin's argument, and the password and query values of an address read `(hidden)`): upstreams, lists, groups (with their sources), devices, local names, forwarded domains, quick rules |
 | `telltale://reports/daily` | the last 24 hours: totals, top domains, blocked names and clients, upstream health, anomalies |
 

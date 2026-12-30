@@ -4,7 +4,7 @@
 use serde_json::{Value, json};
 
 use super::*;
-use crate::model::{ClusterCheck, ClusterEvent, HostInfo, HostPoint, HostReport};
+use crate::model::{ClusterCheck, ClusterConflict, ClusterEvent, HostInfo, HostPoint, HostReport};
 
 /// An hour of samples, every 15 s, and a latest one with every value a Linux node reads.
 fn host() -> HostReport {
@@ -190,4 +190,93 @@ async fn agt_009_a_cut_answer_of_a_tool_without_arguments_offers_none() {
     assert!(note.starts_with("(truncated at 32 KiB"), "{note}");
     assert!(note.contains("no arguments"), "{note}");
     assert!(!note.contains("cursor"), "{note}");
+}
+
+// The failing checks send the reader to the node's `sync_failed` events: each node's newest one is
+// kept however many newer events there are, at most 5 such.
+#[tokio::test]
+async fn agt_009_a_nodes_newest_sync_failure_stays_in_the_answer() {
+    let (app, fake) = app();
+    let mut v = view(vec![node("n-1", "primary"), node("n-2", "replica")]);
+    for (at, id) in [
+        (3, "n-1"),
+        (50, "n-2"),
+        (80, "n-2"),
+        (120, "n-1"),
+        (150, "n-3"),
+    ] {
+        v.events[at].kind = "sync_failed".into();
+        v.events[at].node_id = id.into();
+    }
+    *fake.cluster.lock().unwrap() = Some(v.clone());
+    let r = mcp_call(&app, &app.bearer, "cluster_status", json!({})).await;
+    let c = &r["result"]["structuredContent"]["cluster"];
+    let details: Vec<String> = c["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["detail"].as_str().unwrap().to_owned())
+        .collect();
+    // The 20 newest (which hold n-1's newest failure), then n-2's and n-3's newest, in order.
+    let want: Vec<String> = (0..20)
+        .chain([50, 150])
+        .map(|i| format!("configuration version {} applied", 200 - i))
+        .collect();
+    assert_eq!(details, want);
+    assert_eq!(c["eventsOmitted"], 178);
+
+    for (i, at) in (30..40).enumerate() {
+        v.events[at].kind = "sync_failed".into();
+        v.events[at].node_id = format!("pod-{i}");
+    }
+    *fake.cluster.lock().unwrap() = Some(v);
+    let r = mcp_call(&app, &app.bearer, "cluster_status", json!({})).await;
+    let events = &r["result"]["structuredContent"]["cluster"]["events"];
+    // n-1's is among the newest; of the older ones, the five nodes with the newest.
+    let older: Vec<&str> = events.as_array().unwrap()[20..]
+        .iter()
+        .map(|e| e["nodeId"].as_str().unwrap())
+        .collect();
+    assert_eq!(older, ["pod-0", "pod-1", "pod-2", "pod-3", "pod-4"]);
+}
+
+// Versions the cluster moved on without sort before the nodes and have no bound of their own: the
+// newest few are kept, each with its first changed settings, so the nodes' health is still there.
+#[tokio::test]
+async fn agt_009_many_conflicts_do_not_push_the_nodes_out() {
+    let (app, fake) = app();
+    let mut v = view(vec![node("n-1", "primary"), node("n-2", "replica")]);
+    v.conflicts = (0..200)
+        .map(|i| ClusterConflict {
+            epoch: 3,
+            seq: 200 - i,
+            published_at: "2026-10-04T00:00:00.000Z".into(),
+            detected_at: "2026-10-04T00:01:00.000Z".into(),
+            new_primary: "n-1".into(),
+            changed: (0..100).map(|j| format!("group.kids-{j}.lists")).collect(),
+        })
+        .collect();
+    *fake.cluster.lock().unwrap() = Some(v);
+
+    let (_, _, rest) = get(&app, "/api/v1/cluster").await;
+    assert_eq!(rest["conflicts"].as_array().unwrap().len(), 200);
+    assert_eq!(
+        rest["conflicts"][0]["changed"].as_array().unwrap().len(),
+        100
+    );
+
+    let r = mcp_call(&app, &app.bearer, "cluster_status", json!({})).await;
+    let r = &r["result"];
+    assert_eq!(r["content"].as_array().unwrap().len(), 1, "not cut: {r}");
+    let c = &r["structuredContent"]["cluster"];
+    check(c);
+    let kept = c["conflicts"].as_array().unwrap();
+    assert_eq!(kept.len(), 5);
+    assert_eq!(kept[0]["seq"], 200, "newest first");
+    assert_eq!(kept[0]["changed"].as_array().unwrap().len(), 20);
+    assert_eq!(kept[0]["changedOmitted"], 80);
+    assert_eq!(c["conflictsOmitted"], 195);
+
+    let r = read_resource(&app, "telltale://cluster/status").await;
+    assert_eq!(r["contents"].as_array().unwrap().len(), 1, "not cut: {r}");
 }
