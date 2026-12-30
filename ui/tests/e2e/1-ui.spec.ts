@@ -1548,6 +1548,44 @@ test('api_010 name a device from the dashboard', async () => {
   await page.getByLabel('Live').uncheck();
 });
 
+// REQ: FLT-005, API-010 (ADR-050, ADR-329) — naming a device gives it no group of its own, so its
+// network's applies; "Add to group…" starts with the group that applies today, so that ticking
+// another adds it.
+test('flt_005 the name dialog stores no group and Add to group keeps the one that applies', async () => {
+  const csrf = (await (await page.request.get('/api/v1/auth/status')).json()).csrfToken as string;
+  const headers = { 'x-csrf-token': csrf };
+  const laptop = async () =>
+    ((await (await page.request.get('/api/v1/clients')).json()).items as { name: string; match: string[]; groups: string[] }[]).find(
+      (c) => c.name === 'Test laptop',
+    );
+  // The test above named it in the dialog with no group ticked.
+  expect(await laptop()).toMatchObject({ match: ['127.0.0.1'], groups: [] });
+
+  // The config file's network puts it in "lab".
+  const addToGroup = async (label: string) => {
+    await page.goto('/#/');
+    await listOf('Top clients').getByRole('button', { name: label, exact: true }).click();
+    await page.getByRole('menuitem', { name: 'Add to group…' }).click();
+    await expect(page.getByRole('checkbox', { name: 'lab', exact: true })).toBeChecked();
+    await expect(page.getByRole('checkbox', { name: 'default', exact: true })).not.toBeChecked();
+  };
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await addToGroup('Test laptop');
+  await page.getByRole('checkbox', { name: 'ipv6only', exact: true }).check();
+  await page.getByRole('button', { name: 'Save' }).click();
+  await expect(page.getByRole('status')).toContainText('Saved');
+  await page.keyboard.press('Escape');
+  expect(await laptop()).toMatchObject({ groups: ['lab', 'ipv6only'] });
+
+  // A device with no name yet starts the same way.
+  expect((await page.request.delete('/api/v1/clients/Test%20laptop', { headers })).status()).toBe(200);
+  await addToGroup('127.0.0.1');
+  await page.keyboard.press('Escape');
+  // As the tests below expect it.
+  const back = await page.request.put('/api/v1/clients/Test%20laptop', { headers, data: { match: ['127.0.0.1'] } });
+  expect(back.status()).toBe(200);
+});
+
 // REQ: API-002, AGT-002, AGT-003 — the same change through the API: dry run, If-Match,
 // Idempotency-Key, validation, delete, audit.
 test('api_010 device API: dry run, versions, idempotency', async () => {
