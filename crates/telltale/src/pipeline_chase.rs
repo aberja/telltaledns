@@ -573,7 +573,7 @@ impl Pipeline {
             oc.status = Status::Blocked;
             oc.rule = Some(rule);
             let l = self.block_answer(q, out, group, reason);
-            return ready(l.map(|l| self.finish(q, out, l, meta.transport)));
+            return Response::Ready(self.finish(q, out, l, meta.transport));
         }
         // Resolve the target: a query for it with the client's type, flags and EDNS.
         let edns = q.edns.as_ref().map(|e| EdnsOut {

@@ -7478,7 +7478,7 @@ REQ: NFR-001, OPS-001.
 - **What is an address of an answer:** A and AAAA records, and the `ipv4hint` and `ipv6hint` of HTTPS and SVCB records in the answer section. A refused hint refuses the whole answer, as a refused address does. The authority and additional sections are not read.
 - **Private** also covers the deprecated site-local range `fec0::/10`, and an IPv6 address that carries an IPv4 address is judged by that one: IPv4-mapped, IPv4-compatible (`::/96`), NAT64's well-known prefix (`64:ff9b::/96`, RFC 6052) and 6to4 (`2002::/16`).
 - **DNS64 (DNS-016)** synthesizes nothing from an A answer the client's group would be refused: the AAAA query keeps its own answer (no records).
-- **A block answer that can't be built** in the response buffer (very many `block_ips`) becomes SERVFAIL: an answer that is to be replaced is never sent.
+- **A block answer that can't be built** in the response buffer (very many `block_ips`) becomes SERVFAIL, whatever decided the block: the query stays blocked, and an answer that is to be replaced is never sent. One function builds every block reply.
 - **Explain (FLT-013)** reports, for an address query that is looked up, what the filter does (`answerFilter`): refused (with the address), passes, unknown without a fresh cached answer of the client's upstream group, paused, or not checked; and whether the name is exempt, by `rebinding_allow` or by a route, and by which domain.
 
 The exemption is worked out only when an answer holds a private address, with the router's own selection, without allocating; an answer without one costs no more than before apart from reading HTTPS and SVCB parameters.

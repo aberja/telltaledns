@@ -147,6 +147,8 @@ block_ttl = 60              # how long clients may cache the block
 ede = "filtered"            # "blocked" (EDE 15, default) or "filtered" (EDE 17: parental controls)
 ede_text = true             # name the list in the EDE text (set false to hide list names)
 ```
+With `custom_ip`, keep `block_ips` to a few addresses: when the block answer doesn't fit in the reply, the client gets SERVFAIL instead.
+
 `null_ip` is the default, as in Pi-hole and Technitium. Apps treat it as "unreachable" and give up quickly, while NXDOMAIN makes some apps retry or fall back to another resolver.
 
 **CNAME inspection:** if an answer leads through a CNAME to a blocked name (`www.microsoft.com` → `…edgekey.net` → `….akamaiedge.net`), the answer is replaced with the client's block answer, with EDE text `CNAME target blocked by list …`. This also applies to answers served from the cache, which is shared by every group, so one group's policy never leaks into another's. A quick allow on the name that was asked does not cover the names its answer points to: each of them is decided on its own, quick rules first and then the lists, so a name you allowed can still fail because one of its targets is blocked. [Explain](#why-was-it-blocked-explain) lists those names from the cached answer and says which one blocks; the query log shows such a row as `cname`.

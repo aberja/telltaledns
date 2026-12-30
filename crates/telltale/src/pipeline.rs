@@ -1372,7 +1372,7 @@ impl Pipeline {
                     st.policy.clients.primary_group(ident),
                     "quick rule",
                 );
-                return ready(len.map(|l| self.finish(&q, out, l, meta.transport)));
+                return Response::Ready(self.finish(&q, out, len, meta.transport));
             }
             // REQ: FLT-003 — the filter decision (`spec/03` §3 step 6), before the cache.
             None => {
@@ -2305,9 +2305,28 @@ impl Pipeline {
         Some((ident, decision))
     }
 
+    /// REQ: FLT-008 (ADR-328) — the reply to a blocked query, whatever decided the block: the
+    /// client's group's block answer, or SERVFAIL if that can't be built in `out` (more
+    /// `block_ips` than it holds). The query stays blocked either way, and an answer that was to
+    /// be replaced never goes out.
+    fn block_answer(&self, q: &Query<'_>, out: &mut [u8], group: &Group, reason: &str) -> usize {
+        if let Some(len) = self.configured_block_answer(q, out, group, reason) {
+            return len;
+        }
+        let edns = response_edns(
+            q,
+            self.settings.edns_payload,
+            Some((group.block.ede_code, "")),
+        );
+        ResponseBuilder::new(q, out, rcode::SERVFAIL)
+            .ok()
+            .and_then(|b| b.finish(edns).ok())
+            .unwrap_or(0)
+    }
+
     /// Builds the block answer for the client's group (FLT-008): null IP, NXDOMAIN, NODATA,
     /// REFUSED, or custom IPs, always with EDE 15/17 and (unless turned off) the list.
-    fn block_answer(
+    fn configured_block_answer(
         &self,
         q: &Query<'_>,
         out: &mut [u8],
@@ -2354,24 +2373,6 @@ impl Pipeline {
         r.finish(edns).ok()
     }
 
-    /// REQ: FLT-008, FLT-015 (ADR-328) — the block answer that replaces an answer in `out`. If it
-    /// can't be built there (more `block_ips` than the buffer holds), SERVFAIL: the answer that
-    /// was to be replaced never goes out.
-    fn replacement(&self, q: &Query<'_>, out: &mut [u8], group: &Group, reason: &str) -> usize {
-        if let Some(len) = self.block_answer(q, out, group, reason) {
-            return len;
-        }
-        let edns = response_edns(
-            q,
-            self.settings.edns_payload,
-            Some((group.block.ede_code, "")),
-        );
-        ResponseBuilder::new(q, out, rcode::SERVFAIL)
-            .ok()
-            .and_then(|b| b.finish(edns).ok())
-            .unwrap_or(0)
-    }
-
     /// REQ: FLT-010 (T7.10) — the block answer when a block-everything schedule is on for the
     /// client's group (and blocking isn't paused). One load and an index when nothing is on.
     fn schedule_block(
@@ -2398,7 +2399,7 @@ impl Pipeline {
             kind: RuleKind::Schedule,
             allow: false,
         });
-        self.block_answer(q, out, group, reason)
+        Some(self.block_answer(q, out, group, reason))
     }
 
     /// REQ: FLT-003, FLT-008 — answers a blocked query, or returns `None` to resolve normally.
@@ -2430,7 +2431,7 @@ impl Pipeline {
             .get(usize::from(a.list))
             .map_or("blocked", String::as_str);
         let len = self.block_answer(q, out, f.clients.primary_group(ident), reason);
-        Some(ready(len.map(|l| self.finish(q, out, l, meta.transport))))
+        Some(Response::Ready(self.finish(q, out, len, meta.transport)))
     }
 
     /// REQ: FLT-007 — CNAME deep inspection: if any CNAME target in the answer is blocked for
@@ -2468,7 +2469,7 @@ impl Pipeline {
             if let Some((ident, group)) = answer_filter
                 && let Some(why) = self.refusal(&st, q, ident, group, &out[..len], &r, &mut exempt)
             {
-                let len = self.replacement(q, out, group, why);
+                let len = self.block_answer(q, out, group, why);
                 return Some((
                     len,
                     Rule {
@@ -2488,7 +2489,7 @@ impl Pipeline {
                 TargetBlock::Pass => {}
                 TargetBlock::Paused => return None, // paused: nothing to inspect
                 TargetBlock::Block(rule, reason, group) => {
-                    return Some((self.replacement(q, out, group, reason), rule));
+                    return Some((self.block_answer(q, out, group, reason), rule));
                 }
             }
         }
