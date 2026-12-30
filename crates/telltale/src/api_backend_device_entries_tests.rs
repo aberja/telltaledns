@@ -4,7 +4,7 @@
 // what was stored before still loads, unchanged, with a warning.
 
 use serde_json::json;
-use telltale_api::model::{ClientChange, ClientInput};
+use telltale_api::model::{ClientChange, ClientInput, ExplainParams};
 use telltale_api::problem::{Code, Problem};
 use telltale_api::{Backend as _, ClientWrite};
 use telltale_policy::{ClientTable, Workloads};
@@ -222,6 +222,44 @@ async fn flt_006_a_stored_or_filed_cidr_with_host_bits_still_loads_and_is_warned
         .unwrap();
     n.write_device("old", &[], &[], false).await.unwrap();
     assert_eq!(n.stored("client"), ["other"]);
+}
+
+/// REQ: FLT-005, FLT-013 (ADR-329) — the device list can't say which groups a device known only by
+/// its MAC has once a group has networks; `explain` can, and the name dialog's "Add to group…" asks it.
+#[tokio::test]
+async fn flt_005_explain_names_the_groups_of_a_device_known_only_by_its_mac() {
+    let n = Node::standalone(OWN);
+    let done = n
+        .write_device("phone", &["02:00:00:00:00:0a"], &[], false)
+        .await
+        .unwrap();
+    assert_eq!(done.after.unwrap().effective_groups, Vec::<String>::new());
+    let config = n.src.config.load();
+    n.src.pipeline.reload(
+        std::sync::Arc::default(),
+        crate::pipeline::Policy::from_config(&config, telltale_policy::LocalData::default()),
+    );
+    for (ip, group) in [("192.168.2.50", "iot"), ("192.168.3.50", "default")] {
+        n.src
+            .pipeline
+            .neighbors
+            .replace([(ip.parse().unwrap(), [2, 0, 0, 0, 0, 0x0a])]);
+        let said = n
+            .api
+            .explain(&ExplainParams {
+                name: "example.com".to_owned(),
+                client: Some(ip.to_owned()),
+                qtype: None,
+                mac: None,
+                site: None,
+            })
+            .unwrap()
+            .client;
+        assert_eq!(
+            (said.device.as_deref(), said.groups),
+            (Some("phone"), vec![group.to_owned()])
+        );
+    }
 }
 
 #[test]
