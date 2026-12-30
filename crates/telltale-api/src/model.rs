@@ -722,7 +722,8 @@ pub struct Explanation {
     /// target: quick rules first, then the lists. The first blocked name replaces the answer
     /// and later ones are not checked. Read from this node's cache, so it is empty (see
     /// `chainNote`) when the answer isn't cached here. `outcome` stays about the queried name; a
-    /// blocked name leads `summary`. The answer filter (`answers`) isn't part of it.
+    /// blocked name leads `summary`. What the answer filter does with the addresses is in
+    /// `answerFilter`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub chain: Vec<ExplainChainHop>,
     /// REQ: FLT-007, FLT-013 (ADR-291) — why `chain` is empty (or cut short): no cached answer on
@@ -730,6 +731,11 @@ pub struct Explanation {
     /// isn't an upstream answer, or no CNAME in the answer.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chain_note: Option<String>,
+    /// REQ: FLT-013, FLT-015 (ADR-328) — what the group's answer filter (rebinding protection and
+    /// `block_answer_ips`) does with the answer of an address query (A, AAAA, HTTPS, SVCB) that is
+    /// looked up. Absent when the group filters no addresses, or nothing is looked up.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answer_filter: Option<ExplainAnswerFilter>,
     /// REQ: OBS-048 (ADR-308) — what decided the filtering step for the asked name: `quick_rule`,
     /// `schedule`, `list_rewrite`, `list`, `paused` or `none`. Absent when the query is answered
     /// before filtering (refused, special, local) and for later steps (the group's AAAA filter, a
@@ -747,6 +753,29 @@ pub struct Explanation {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub evaluated_on: Option<ExplainNode>,
     pub notes: Vec<String>,
+}
+
+/// REQ: FLT-013, FLT-015 (ADR-328) — the answer filter and an explained name.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ExplainAnswerFilter {
+    /// The group has `rebinding_protection` (else only `block_answer_ips`).
+    pub rebinding_protection: bool,
+    /// `refused` (an address of this node's cached answer is refused), `passes`, `unknown` (no
+    /// cached answer of this client's to check: the addresses are checked when it is looked up),
+    /// `paused` (blocking is paused: nothing is checked) or `not_checked` (a name the answer points
+    /// to blocks it first).
+    pub outcome: String,
+    /// `rebinding_allow` or `route`, when the name is exempt from rebinding protection.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exempt_by: Option<String>,
+    /// The domain that exempts it: the `rebinding_allow` entry, or the route's `match_suffix`.
+    /// Absent where the query-log privacy level hides the name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exempt_domain: Option<String>,
+    /// The refused address.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub address: Option<String>,
 }
 
 /// REQ: OBS-048 (ADR-308) — the quick rule that decides an explained name.

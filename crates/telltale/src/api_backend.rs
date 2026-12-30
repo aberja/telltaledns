@@ -1977,6 +1977,8 @@ impl ApiBackend {
             Some((e, _)) if e.age_secs >= e.ttl => CachedAnswer::Unavailable(
                 "the cached answer on this node is no longer fresh, and Explain reads only fresh answers (a block can still apply to a stale answer while it is being served): query the name again, then explain it".into(),
             ),
+            // REQ: FLT-015 (ADR-328) — whose answer it is matters for its addresses.
+            Some((e, wire)) if view.is_some_and(|v| e.view != v) => CachedAnswer::OtherView(wire),
             Some((_, wire)) => CachedAnswer::Wire(wire),
         }
     }
@@ -3379,6 +3381,15 @@ impl Backend for ApiBackend {
                 })
                 .collect(),
             chain_note: e.chain_note,
+            answer_filter: e
+                .answer_filter
+                .map(|a| telltale_api::model::ExplainAnswerFilter {
+                    rebinding_protection: a.rebinding_protection,
+                    outcome: a.outcome.label().to_owned(),
+                    exempt_by: a.exempt_by.map(str::to_owned),
+                    exempt_domain: a.exempt_domain,
+                    address: a.address,
+                }),
             decided_by: decided.map(|d| d.label().to_owned()),
             deciding_rule,
             evaluated_on,

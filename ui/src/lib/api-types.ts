@@ -6605,6 +6605,27 @@ export interface components {
              */
             name: string;
         };
+        /** @description REQ: FLT-013, FLT-015 (ADR-328) — the answer filter and an explained name. */
+        ExplainAnswerFilter: {
+            /** @description The refused address. */
+            address?: string | null;
+            /** @description `rebinding_allow` or `route`, when the name is exempt from rebinding protection. */
+            exemptBy?: string | null;
+            /**
+             * @description The domain that exempts it: the `rebinding_allow` entry, or the route's `match_suffix`.
+             *     Absent where the query-log privacy level hides the name.
+             */
+            exemptDomain?: string | null;
+            /**
+             * @description `refused` (an address of this node's cached answer is refused), `passes`, `unknown` (no
+             *     cached answer of this client's to check: the addresses are checked when it is looked up),
+             *     `paused` (blocking is paused: nothing is checked) or `not_checked` (a name the answer points
+             *     to blocks it first).
+             */
+            outcome: string;
+            /** @description The group has `rebinding_protection` (else only `block_answer_ips`). */
+            rebindingProtection: boolean;
+        };
         ExplainBlock: {
             /** Format: int32 */
             edeCode: number;
@@ -6783,6 +6804,7 @@ export interface components {
         };
         /** @description Why a name is or isn't blocked for a client, and where it would go (FLT-013). */
         Explanation: {
+            answerFilter?: components["schemas"]["ExplainAnswerFilter"] | null;
             block?: components["schemas"]["ExplainBlock"] | null;
             /**
              * @description REQ: FLT-007, FLT-013 (ADR-291, GitHub issue #230) — the names this name's cached answer
@@ -6790,7 +6812,8 @@ export interface components {
              *     target: quick rules first, then the lists. The first blocked name replaces the answer
              *     and later ones are not checked. Read from this node's cache, so it is empty (see
              *     `chainNote`) when the answer isn't cached here. `outcome` stays about the queried name; a
-             *     blocked name leads `summary`. The answer filter (`answers`) isn't part of it.
+             *     blocked name leads `summary`. What the answer filter does with the addresses is in
+             *     `answerFilter`.
              */
             chain?: components["schemas"]["ExplainChainHop"][];
             /**

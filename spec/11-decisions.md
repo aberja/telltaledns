@@ -7466,6 +7466,34 @@ REQ: NFR-001, API-012.
 
 REQ: NFR-001, OPS-001.
 
+## ADR-328 — Rebinding protection: what it reads of an answer, which names are exempt, and Explain reports it (Proposed)
+
+**Status:** Proposed (GitHub issue #261).
+
+**Context:** FLT-015 refuses answers that give public names private addresses. Explain did not report it, and said "no rule applies" of a name a query for which is refused. FLT-015 names A and AAAA answers; the rules for exempt names and for the other records that carry addresses are set here.
+
+**Decision:**
+- **Exempt names are judged by the query.** A name is exempt when the *asked* name is under a `rebinding_allow` entry, or when a `[[route]]` forwards this query by a domain the name is under: the route's `match_group` and `match_qtype` count, the root (`.`) is not a domain, and a route without `match_suffix` names none. The names an answer passes through exempt nothing. A local CNAME's or a rewrite's target is looked up, so it is judged by its own name (ADR-293).
+- **`block_answer_ips` has no exemption**, as documented: neither `rebinding_allow` nor a route lifts it.
+- **What is an address of an answer:** A and AAAA records, and the `ipv4hint` and `ipv6hint` of HTTPS and SVCB records in the answer section. A refused hint refuses the whole answer, as a refused address does. The authority and additional sections are not read.
+- **Private** also covers the deprecated site-local range `fec0::/10`, and an IPv6 address that carries an IPv4 address is judged by that one: IPv4-mapped, IPv4-compatible (`::/96`), NAT64's well-known prefix (`64:ff9b::/96`, RFC 6052) and 6to4 (`2002::/16`).
+- **DNS64 (DNS-016)** synthesizes nothing from an A answer the client's group would be refused: the AAAA query keeps its own answer (no records).
+- **A block answer that can't be built** in the response buffer (very many `block_ips`) becomes SERVFAIL: an answer that is to be replaced is never sent.
+- **Explain (FLT-013)** reports, for an address query that is looked up, what the filter does (`answerFilter`): refused (with the address), passes, unknown without a fresh cached answer of the client's upstream group, paused, or not checked; and whether the name is exempt, by `rebinding_allow` or by a route, and by which domain.
+
+The exemption is worked out only when an answer holds a private address, with the router's own selection, without allocating; an answer without one costs no more than before apart from reading HTTPS and SVCB parameters.
+
+**Alternatives:**
+- *Work out the route exemption once per group when the configuration is read:* cheaper by one route selection per answer with a private address, but it can't follow the groups a device is in besides its primary one, or the query type, as routing does.
+- *Strip refused hints and keep the HTTPS record:* needs the record rewritten on the query path; refusing matches what A and AAAA do.
+- *Answer a DNS64 AAAA query with the block answer and log it as blocked:* more visible, and a larger change in what such a client gets; the A query is blocked and logged.
+- *Count multicast and `240.0.0.0/4` as private:* not addresses of one's own network; `block_answer_ips` refuses them where wanted.
+- *Count a NAT64 prefix of one's own (`dns64_prefix`) or `64:ff9b:1::/48`:* not done; `block_answer_ips` can refuse a range.
+
+**Consequences:** the rules above are the protection; a name of one's own that they don't exempt is refused until the name a device asks for, or its domain, is in `rebinding_allow`, which is what to check after an upgrade if a service stops resolving (the query log shows the block with `answer_ip`, and Explain says whether the name is exempt). A route that sends everything to a resolver on the LAN exempts nothing by itself: list the local domains in `rebinding_allow`, or turn the protection off for the group. Explain's answer gains the `answerFilter` field.
+
+REQ: FLT-015, FLT-013, DNS-016.
+
 ## ADR-329 — A written device keeps no group it wasn't given and names the network it means (Proposed)
 
 **Context:** FLT-005, FLT-006, API-010, API-014, API-018, ADR-040, ADR-050, ADR-191, ADR-324. Two things about how a `[[client]]` entry written through the web UI, the API or a settings file was stored:

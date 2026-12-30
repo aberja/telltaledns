@@ -20026,6 +20026,45 @@
           }
         }
       },
+      "ExplainAnswerFilter": {
+        "type": "object",
+        "description": "REQ: FLT-013, FLT-015 (ADR-328) — the answer filter and an explained name.",
+        "required": [
+          "rebindingProtection",
+          "outcome"
+        ],
+        "properties": {
+          "address": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The refused address."
+          },
+          "exemptBy": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`rebinding_allow` or `route`, when the name is exempt from rebinding protection."
+          },
+          "exemptDomain": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The domain that exempts it: the `rebinding_allow` entry, or the route's `match_suffix`.\nAbsent where the query-log privacy level hides the name."
+          },
+          "outcome": {
+            "type": "string",
+            "description": "`refused` (an address of this node's cached answer is refused), `passes`, `unknown` (no\ncached answer of this client's to check: the addresses are checked when it is looked up),\n`paused` (blocking is paused: nothing is checked) or `not_checked` (a name the answer points\nto blocks it first)."
+          },
+          "rebindingProtection": {
+            "type": "boolean",
+            "description": "The group has `rebinding_protection` (else only `block_answer_ips`)."
+          }
+        }
+      },
       "ExplainBlock": {
         "type": "object",
         "required": [
@@ -20422,6 +20461,17 @@
           "notes"
         ],
         "properties": {
+          "answerFilter": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ExplainAnswerFilter",
+                "description": "REQ: FLT-013, FLT-015 (ADR-328) — what the group's answer filter (rebinding protection and\n`block_answer_ips`) does with the answer of an address query (A, AAAA, HTTPS, SVCB) that is\nlooked up. Absent when the group filters no addresses, or nothing is looked up."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "block": {
             "oneOf": [
               {
@@ -20437,7 +20487,7 @@
             "items": {
               "$ref": "#/components/schemas/ExplainChainHop"
             },
-            "description": "REQ: FLT-007, FLT-013 (ADR-291, GitHub issue #230) — the names this name's cached answer\npoints to (its CNAME records, in answer order), each decided as the server decides a CNAME\ntarget: quick rules first, then the lists. The first blocked name replaces the answer\nand later ones are not checked. Read from this node's cache, so it is empty (see\n`chainNote`) when the answer isn't cached here. `outcome` stays about the queried name; a\nblocked name leads `summary`. The answer filter (`answers`) isn't part of it."
+            "description": "REQ: FLT-007, FLT-013 (ADR-291, GitHub issue #230) — the names this name's cached answer\npoints to (its CNAME records, in answer order), each decided as the server decides a CNAME\ntarget: quick rules first, then the lists. The first blocked name replaces the answer\nand later ones are not checked. Read from this node's cache, so it is empty (see\n`chainNote`) when the answer isn't cached here. `outcome` stays about the queried name; a\nblocked name leads `summary`. What the answer filter does with the addresses is in\n`answerFilter`."
           },
           "chainNote": {
             "type": [

@@ -423,6 +423,7 @@ impl Backend for Fake {
             records: Vec::new(),
             chain: Vec::new(),
             chain_note: None,
+            answer_filter: None,
             decided_by: None,
             deciding_rule: None,
             evaluated_on: None,

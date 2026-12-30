@@ -49,62 +49,68 @@ pub struct AnswerFilter {
     /// Private, loopback, link-local, shared, and unspecified ranges (rebinding protection).
     pub private: bool,
     pub deny: Vec<Cidr>,
-    /// Names (and everything under them) allowed to answer private addresses.
+    /// `rebinding_allow`: these names, and everything under them, may answer private addresses.
+    /// `deny` still applies to them.
     pub allow: Vec<telltale_proto::NameBuf>,
 }
 
 /// Ranges no public name should answer with (DNS rebinding).
 fn is_private(ip: IpAddr) -> bool {
-    let ip = match ip {
-        IpAddr::V6(v6) => v6.to_ipv4_mapped().map_or(ip, IpAddr::V4),
-        IpAddr::V4(_) => ip,
-    };
     match ip {
-        IpAddr::V4(a) => {
-            let o = a.octets();
-            a.is_private()
-                || a.is_loopback()
-                || a.is_link_local()
-                || a.is_unspecified()
-                || o[0] == 0
-                || (o[0] == 100 && (o[1] & 0xc0) == 64)
+        IpAddr::V4(a) => is_private_v4(a),
+        // REQ: FLT-015 (ADR-328) — an IPv6 address that carries an IPv4 one is judged by it.
+        IpAddr::V6(a) => embedded_v4(a).map_or_else(
+            || {
+                let s = a.segments()[0];
+                // Unique local, link-local, and the deprecated site-local range (RFC 3879).
+                (s & 0xfe00) == 0xfc00 || (s & 0xffc0) == 0xfe80 || (s & 0xffc0) == 0xfec0
+            },
+            is_private_v4,
+        ),
+    }
+}
+
+fn is_private_v4(a: Ipv4Addr) -> bool {
+    let o = a.octets();
+    a.is_private()
+        || a.is_loopback()
+        || a.is_link_local()
+        || a.is_unspecified()
+        || o[0] == 0
+        || (o[0] == 100 && (o[1] & 0xc0) == 64)
+}
+
+/// The IPv4 address an IPv6 address carries: IPv4-mapped (`::ffff:0:0/96`), IPv4-compatible
+/// (`::/96`, which has `::` and `::1` in it), NAT64's well-known prefix (`64:ff9b::/96`,
+/// RFC 6052), and 6to4 (`2002::/16`, RFC 3056).
+fn embedded_v4(a: Ipv6Addr) -> Option<Ipv4Addr> {
+    let o = a.octets();
+    match a.segments() {
+        [0, 0, 0, 0, 0, 0 | 0xffff, ..] | [0x64, 0xff9b, 0, 0, 0, 0, ..] => {
+            Some(Ipv4Addr::new(o[12], o[13], o[14], o[15]))
         }
-        IpAddr::V6(a) => {
-            let s = a.segments()[0];
-            a.is_loopback()
-                || a.is_unspecified()
-                || (s & 0xfe00) == 0xfc00
-                || (s & 0xffc0) == 0xfe80
-        }
+        [0x2002, ..] => Some(Ipv4Addr::new(o[2], o[3], o[4], o[5])),
+        _ => None,
     }
 }
 
 impl AnswerFilter {
-    /// Why `ip` is refused for `name`, if it is.
-    pub fn refuses(&self, name: &telltale_proto::NameBuf, ip: IpAddr) -> Option<&'static str> {
+    /// Why `ip` is refused in an answer, if it is. `exempt` says whether the query is exempt
+    /// from rebinding protection (`rebinding_allow`, or a route that forwards it); it is asked
+    /// only about a private address.
+    pub fn refuses(&self, ip: IpAddr, exempt: impl FnOnce() -> bool) -> Option<&'static str> {
         if self.deny.iter().any(|c| c.contains(ip)) {
             return Some("answer address blocked");
         }
-        if self.private && is_private(ip) && !self.allow.iter().any(|a| name.is_subdomain_of(a)) {
+        if self.private && is_private(ip) && !exempt() {
             return Some("private address for a public name (rebinding protection)");
         }
         None
     }
-}
 
-/// REQ: FLT-015 — conditionally forwarded domains are local: they may answer private
-/// addresses.
-fn allow_routed(cfg: &Config, groups: &mut [Group]) {
-    let routed: Vec<telltale_proto::NameBuf> = cfg
-        .route
-        .iter()
-        .flat_map(|r| r.match_suffix.iter())
-        .filter_map(|d| telltale_proto::NameBuf::from_presentation(d).ok())
-        .collect();
-    for g in groups {
-        if let Some(a) = &mut g.answers {
-            a.allow.extend(routed.iter().copied());
-        }
+    /// The `rebinding_allow` entry that exempts `name`, if one does.
+    pub fn allowed_by(&self, name: &telltale_proto::NameBuf) -> Option<&telltale_proto::NameBuf> {
+        self.allow.iter().find(|a| name.is_subdomain_of(a))
     }
 }
 
@@ -753,7 +759,6 @@ impl ClientTable {
             });
             groups.len() - 1
         };
-        allow_routed(cfg, &mut groups);
         let index: HashMap<&str, u16> = groups
             .iter()
             .enumerate()

@@ -260,7 +260,7 @@ mode = "shadow"          # enforce (the default) or shadow</code></pre>
 
 <section id="explain">
   <h2>Find out why</h2>
-  <p>Explain shows what happens to a name for a given device: who the device is recognized as and its groups, every matching rule in every list with its file line, which rule decides, and where the query would be forwarded. It follows the same steps as the server, including quick rules, a schedule that blocks everything, rewrites, and safe search.</p>
+  <p>Explain shows what happens to a name for a given device: who the device is recognized as and its groups, every matching rule in every list with its file line, which rule decides, and where the query would be forwarded. For a group with <a href="guide-devices.html">rebinding protection</a> it also says whether the name is exempt, and by what, and whether the answer it has cached would be refused; without a cached answer the addresses are only known after the lookup. It follows the same steps as the server, including quick rules, a schedule that blocks everything, rewrites, and safe search.</p>
   <div class="tabs">
     <div role="tablist" aria-label="Explain">
       <button role="tab" type="button">Web UI</button>
