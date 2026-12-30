@@ -7466,9 +7466,9 @@ REQ: NFR-001, API-012.
 
 REQ: NFR-001, OPS-001.
 
-## ADR-328 — Rebinding protection: what it reads of an answer, which names are exempt, and Explain reports it (Proposed)
+## ADR-328 — Rebinding protection: what it reads of an answer, which names are exempt, and Explain reports it (Accepted)
 
-**Status:** Proposed (GitHub issue #261).
+**Status:** Accepted (GitHub issue #261).
 
 **Context:** FLT-015 refuses answers that give public names private addresses. Explain did not report it, and said "no rule applies" of a name a query for which is refused. FLT-015 names A and AAAA answers; the rules for exempt names and for the other records that carry addresses are set here.
 
@@ -7496,7 +7496,7 @@ The exemption is worked out only when an answer holds a private address, with th
 
 REQ: FLT-015, FLT-013, DNS-016.
 
-## ADR-329 — A written device keeps no group it wasn't given and names the network it means (Proposed)
+## ADR-329 — A written device keeps no group it wasn't given and names the network it means (Accepted)
 
 **Context:** FLT-005, FLT-006, API-010, API-014, API-018, ADR-040, ADR-050, ADR-191, ADR-324. Two things about how a `[[client]]` entry written through the web UI, the API or a settings file was stored:
 - A device saved with no group got `["default"]`, which overrides its network's group. ADR-050 and the user docs say that naming a device keeps that group.
