@@ -438,7 +438,7 @@ pub fn tools() -> Vec<Tool> {
         },
         Tool {
             name: "list_effectiveness",
-            description: "Read-only. Filter lists: size, last update, errors, hits since start, unique names (only that list has them), and which lists overlap. Find dead, failing, or redundant lists. Lists come by name, `total` of them; when an answer has `nextCursor`, call again with it as `cursor` until it has none. A list whose overlaps don't fit an answer says how many it left out (`overlapOmitted`). With `name`: that list alone with every overlap (`overlapTotal`, by the other list's name), each with the other list's `entries`, so names / entries says how much of either is inside the other; here `limit` and `cursor` page the overlaps. An overlap counts names both lists have at the same scope (exact, the name and its subdomains, or subdomains only): a name the other list covers only through a parent domain isn't counted, nor are regex and modifier rules (they are in `entries`), so it is a lower bound on coverage. Allow lists, shadow lists, and blocked services' own lists (svc-..., which have no row and so no `entries`) overlap too, and which groups use a list is in get_config, so look before dropping one.",
+            description: "Read-only. Filter lists: size, last update, errors, hits since start, unique names (only that list has them), and which lists overlap. Find dead, failing, or redundant lists. Lists come by name, `total` of them; when an answer has `nextCursor`, call again with it as `cursor` until it has none. A list whose overlaps don't fit an answer says how many it left out (`overlapOmitted`). With `name`: that list alone with every overlap (`overlapTotal`, by the other list's name), each also with the other list's `entries`, so names / entries says how much of either is mentioned by the other; here `limit` and `cursor` page the overlaps. An overlap counts names that both lists mention at the same scope (exact, the name and its subdomains, or subdomains only), in block rules and @@ exceptions alike, whatever the lists' kind and mode: it is not what the other list blocks. Each share has the other list's `kind` and `mode`; a share with an allow or shadow list, or of names the other list excepts, is not coverage. A name the other list covers only through a parent domain isn't counted, so between block lists without exceptions it understates. Regex and modifier rules are never counted (they are in `entries`). Blocked services' own lists (svc-...) overlap too and have no row, so no `kind`, `mode` or `entries`. Which groups use a list is in get_config, so look before dropping one.",
             input_schema: || {
                 json!({"type": "object", "properties": {
                 "name": {"type": "string", "description": "One list, with all its overlaps."},
@@ -2459,10 +2459,26 @@ fn fit_row(row: &mut Value, room: usize) {
     row["overlap"] = Value::Array(kept);
 }
 
+/// What a share says of the other list, from its row: an overlap with an allow or a shadow list is
+/// not coverage.
+fn describe_shares(shares: &mut [Value], others: &HashMap<String, Value>, keys: &[&str]) {
+    for share in shares {
+        let Some(other) = others.get(field(share, "list")) else {
+            continue;
+        };
+        for key in keys {
+            if let Some(v) = other.get(key) {
+                share[*key] = v.clone();
+            }
+        }
+    }
+}
+
 /// REQ: AGT-009, OBS-009 (GitHub issue #254) — what `list_effectiveness` answers from the read of
 /// `GET /api/v1/lists`, never cut mid-answer: a page of lists by name, or, with `name`, that list
-/// with a page of its overlaps, each with the other list's `entries`. A read that failed is left as
-/// it is; `Err` when there is no list of that name.
+/// with a page of its overlaps, each with the other list's `entries`. Every share has the other
+/// list's `kind` and `mode`. A read that failed is left as it is; `Err` when there is no list of
+/// that name.
 fn page_lists(read: &mut Value, args: &Value) -> Result<(), String> {
     let missing = read.get("missingNodes").map_or(2, json_len);
     let Some(Value::Array(mut rows)) = read.get_mut("items").map(Value::take) else {
@@ -2485,11 +2501,15 @@ fn page_lists(read: &mut Value, args: &Value) -> Result<(), String> {
     // `missingNodes` beside it.
     let around = json_len(read) + missing + r#"{"lists":,"missingNodes":}"#.len();
     let room = MAX_BYTES.saturating_sub(around);
+    let others: HashMap<String, Value> = rows
+        .iter()
+        .map(|r| {
+            let other =
+                json!({"kind": r.get("kind"), "mode": r.get("mode"), "entries": r.get("entries")});
+            (field(r, "name").to_owned(), other)
+        })
+        .collect();
     let (page, next) = if let Some(name) = name {
-        let entries: HashMap<String, Value> = rows
-            .iter()
-            .filter_map(|r| Some((field(r, "name").to_owned(), r.get("entries")?.clone())))
-            .collect();
         let Some(at) = rows.iter().position(|r| field(r, "name") == name) else {
             return Err(format!(
                 "no list `{name}`; call without `name` for the lists there are"
@@ -2500,11 +2520,7 @@ fn page_lists(read: &mut Value, args: &Value) -> Result<(), String> {
             Some(Value::Array(a)) => a,
             _ => Vec::new(),
         };
-        for share in &mut shares {
-            if let Some(n) = entries.get(field(share, "list")) {
-                share["entries"] = n.clone();
-            }
-        }
+        describe_shares(&mut shares, &others, &["kind", "mode", "entries"]);
         // By name: a refresh between two pages changes the counts, not the order.
         shares.sort_by(|a, b| field(a, "list").cmp(field(b, "list")));
         row["overlap"] = json!([]);
@@ -2515,6 +2531,9 @@ fn page_lists(read: &mut Value, args: &Value) -> Result<(), String> {
         (vec![row], next)
     } else {
         for row in &mut rows {
+            if let Some(Value::Array(shares)) = row.get_mut("overlap") {
+                describe_shares(shares, &others, &["kind", "mode"]);
+            }
             let own = cursor_len(field(row, "name")) + 1;
             fit_row(row, room.saturating_sub(own));
         }

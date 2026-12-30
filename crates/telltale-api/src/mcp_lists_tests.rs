@@ -112,11 +112,20 @@ async fn agt_009_list_effectiveness_pages_over_every_list() {
             .iter()
             .find(|r| r["name"] == l["name"])
             .unwrap();
-        assert_eq!(l, whole, "a row is as REST gives it");
+        let mut l = l.clone();
+        for s in l["overlap"].as_array_mut().unwrap() {
+            let s = s.as_object_mut().unwrap();
+            // Every share says what the other list is (a blocked service's has no row).
+            let (kind, mode) = (s.remove("kind"), s.remove("mode"));
+            let row = s["list"] != "svc-youtube";
+            assert_eq!(kind, row.then(|| json!("block")), "{s:?}");
+            assert_eq!(mode, row.then(|| json!("enforce")), "{s:?}");
+        }
+        assert_eq!(&l, whole, "a row is otherwise as REST gives it");
     }
 
-    let got = pages(&app, json!({"limit": 7})).await;
-    assert_eq!(got[0]["items"].as_array().unwrap().len(), 7);
+    let got = pages(&app, json!({"limit": 4})).await;
+    assert_eq!(got[0]["items"].as_array().unwrap().len(), 4);
     assert_eq!(rows(&got).len(), 60);
 }
 
