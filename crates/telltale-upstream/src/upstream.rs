@@ -637,7 +637,7 @@ impl Upstream {
                         &opts.headers,
                         opts.doh_get,
                     )?
-                    .logged_as(&name),
+                    .logged_as((!opts.self_probe).then_some(name.as_str())),
                 )
             }
             Protocol::H3 => {
@@ -668,7 +668,7 @@ impl Upstream {
                         opts.idle_timeout,
                     )?
                     .with_get(opts.doh_get)
-                    .logged_as(&name),
+                    .logged_as((!opts.self_probe).then_some(name.as_str())),
                 ))
             }
             Protocol::Recursive => Transport::Recursive(Box::new(

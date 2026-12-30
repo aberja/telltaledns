@@ -38,7 +38,8 @@ pub(crate) struct Doh3 {
     get: bool,
     endpoints: Endpoints,
     session: Mutex<Option<(quinn::Connection, Sender)>>,
-    status_log: StatusLog,
+    /// `None`: a status isn't logged.
+    status_log: Option<StatusLog>,
 }
 
 impl std::fmt::Debug for Doh3 {
@@ -121,7 +122,7 @@ impl Doh3 {
             get: false,
             endpoints: Endpoints::default(),
             session: Mutex::new(None),
-            status_log: StatusLog::default(),
+            status_log: None,
         })
     }
 
@@ -131,9 +132,9 @@ impl Doh3 {
         self
     }
 
-    /// The upstream's name, for [`StatusLog`].
-    pub(crate) fn logged_as(mut self, upstream: &str) -> Self {
-        self.status_log = StatusLog::new(upstream);
+    /// The upstream's name, for [`StatusLog`]; `None` logs no status.
+    pub(crate) fn logged_as(mut self, upstream: Option<&str>) -> Self {
+        self.status_log = upstream.map(StatusLog::new);
         self
     }
 
@@ -243,7 +244,9 @@ impl Doh3 {
         stream.finish().await.map_err(|e| failed(&e))?;
         let resp = stream.recv_response().await.map_err(|e| failed(&e))?;
         if resp.status() != http::StatusCode::OK {
-            self.status_log.not_ok(resp.status());
+            if let Some(log) = &self.status_log {
+                log.not_ok(resp.status());
+            }
             return Err(Failed::Other(ExchangeError::BadResponse));
         }
         let mut out = Vec::new();

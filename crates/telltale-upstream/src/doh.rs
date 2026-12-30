@@ -22,7 +22,9 @@ const STATUS_LOG_EVERY: Duration = Duration::from_secs(60);
 /// REQ: UPS-006, OBS-011 — the log line for a DoH upstream (HTTP/2 or HTTP/3) that answers with
 /// another HTTP status than 200: the first, then at most one a minute per upstream, saying how
 /// many weren't logged. It names the upstream and the status, never the URL or a query name.
-#[derive(Default)]
+///
+/// A self-probe (REQ: OBS-020) has none: it builds a new upstream every round, so the limit
+/// would never apply, and its failure is reported by the probe itself.
 pub(crate) struct StatusLog {
     upstream: String,
     /// When the last line was written, and the answers since that got none. Touched only for an
@@ -34,7 +36,7 @@ impl StatusLog {
     pub(crate) fn new(upstream: &str) -> Self {
         Self {
             upstream: upstream.to_string(),
-            ..Self::default()
+            state: parking_lot::Mutex::default(),
         }
     }
 
@@ -70,7 +72,8 @@ pub(crate) struct Doh {
     get: bool,
     headers: Vec<(HeaderName, HeaderValue)>,
     sender: Mutex<Option<SendRequest<Bytes>>>,
-    status_log: StatusLog,
+    /// `None`: a status isn't logged.
+    status_log: Option<StatusLog>,
 }
 
 impl std::fmt::Debug for Doh {
@@ -116,13 +119,13 @@ impl Doh {
             get,
             headers: hs,
             sender: Mutex::new(None),
-            status_log: StatusLog::default(),
+            status_log: None,
         })
     }
 
-    /// The upstream's name, for [`StatusLog`].
-    pub(crate) fn logged_as(mut self, upstream: &str) -> Self {
-        self.status_log = StatusLog::new(upstream);
+    /// The upstream's name, for [`StatusLog`]; `None` logs no status.
+    pub(crate) fn logged_as(mut self, upstream: Option<&str>) -> Self {
+        self.status_log = upstream.map(StatusLog::new);
         self
     }
 
@@ -189,7 +192,9 @@ impl Doh {
         }
         let resp = resp.await.map_err(|e| SendError::Connection(io_err(e)))?;
         if resp.status() != http::StatusCode::OK {
-            self.status_log.not_ok(resp.status());
+            if let Some(log) = &self.status_log {
+                log.not_ok(resp.status());
+            }
             return Err(SendError::Other(io_err(format!("HTTP {}", resp.status()))));
         }
         let mut body = resp.into_body();
