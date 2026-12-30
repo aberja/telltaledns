@@ -6846,7 +6846,7 @@ export interface components {
             /**
              * @description REQ: FLT-013 (ADR-246, GitHub issue #152) — decoded answer records currently known for
              *     this name and type (from local records/zones or this node's cache; absent when blocked,
-             *     refused, or not cached).
+             *     refused, or not cached, and when `answerFilter` refuses the cached answer).
              */
             records?: components["schemas"]["AnswerRecord"][];
             route?: components["schemas"]["ExplainRoute"] | null;

@@ -20569,7 +20569,7 @@
             "items": {
               "$ref": "#/components/schemas/AnswerRecord"
             },
-            "description": "REQ: FLT-013 (ADR-246, GitHub issue #152) — decoded answer records currently known for\nthis name and type (from local records/zones or this node's cache; absent when blocked,\nrefused, or not cached)."
+            "description": "REQ: FLT-013 (ADR-246, GitHub issue #152) — decoded answer records currently known for\nthis name and type (from local records/zones or this node's cache; absent when blocked,\nrefused, or not cached, and when `answerFilter` refuses the cached answer)."
           },
           "route": {
             "oneOf": [

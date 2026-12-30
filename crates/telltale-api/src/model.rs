@@ -714,7 +714,7 @@ pub struct Explanation {
     pub route: Option<ExplainRoute>,
     /// REQ: FLT-013 (ADR-246, GitHub issue #152) — decoded answer records currently known for
     /// this name and type (from local records/zones or this node's cache; absent when blocked,
-    /// refused, or not cached).
+    /// refused, or not cached, and when `answerFilter` refuses the cached answer).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub records: Vec<AnswerRecord>,
     /// REQ: FLT-007, FLT-013 (ADR-291, GitHub issue #230) — the names this name's cached answer

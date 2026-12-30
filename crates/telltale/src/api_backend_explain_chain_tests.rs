@@ -287,6 +287,9 @@ async fn flt_015_protection_set_through_the_api_refuses_and_explain_says_so() {
         }
     };
     assert!(served(&n), "no protection yet");
+    let (s, v) = n.send("GET", EXPLAIN, &n.admin, None).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["records"].as_array().map(Vec::len), Some(1), "{v}");
 
     let body = serde_json::json!({ "rebinding_protection": true });
     let (s, v) = n.put("/api/v1/groups/default", &n.admin, false, body).await;
@@ -310,4 +313,6 @@ async fn flt_015_protection_set_through_the_api_refuses_and_explain_says_so() {
     assert_eq!(v["answerFilter"]["outcome"], "refused", "{v}");
     assert_eq!(v["answerFilter"]["address"], "10.0.0.7", "{v}");
     assert_eq!(v["answerFilter"]["rebindingProtection"], true, "{v}");
+    // What is refused is not listed as the answer.
+    assert!(v.get("records").is_none(), "{v}");
 }

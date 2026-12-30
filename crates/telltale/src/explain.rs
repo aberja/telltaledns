@@ -688,7 +688,7 @@ fn explain_steps(
         let mut rewritten_to = None;
         if list_rewrite_step(&mut e, st, &q, ident, req, &mut rewritten_to) {
             // REQ: FLT-015 (ADR-328) — a rewrite to a name: the answer filter meets the target's.
-            if let Some(target) = rewritten_to {
+            if let Some(target) = rewritten_to.filter(|_| looks_up_rewrite(q.qtype)) {
                 let cx = chain_cx(policy, st, clients, ident, req, device.as_deref());
                 target_answer_filter(&mut e, &cx, &st.dynamic.router, &target, false);
             }
@@ -714,7 +714,7 @@ fn explain_steps(
         None => Pipeline::safe_search_target(&q, group),
     };
     if rewrite_step(&mut e, &q, group) {
-        if let Some(target) = rewritten {
+        if let Some(target) = rewritten.filter(|_| looks_up_rewrite(q.qtype)) {
             let cx = chain_cx(policy, st, clients, ident, req, device.as_deref());
             target_answer_filter(&mut e, &cx, &st.dynamic.router, &target, false);
         }
@@ -931,10 +931,12 @@ fn answer_filter_step(
             Some((_, _, cnames)) if blocked_at.is_some_and(|at| cnames > at) => {
                 info.outcome = AnswerOutcome::NotChecked;
             }
+            // A blocked CNAME replaces the answer: nothing of it is left to pass.
+            None if blocked_at.is_some() => info.outcome = AnswerOutcome::NotChecked,
             Some((ip, _, _)) => {
                 info.outcome = AnswerOutcome::Refused;
                 info.address = Some(ip.to_string());
-                let denied = filter.deny.iter().any(|c| c.contains(ip));
+                let denied = filter.denies(ip);
                 let by = if denied {
                     "the group's block_answer_ips"
                 } else {
@@ -973,7 +975,7 @@ fn answer_filter_step(
             what
         };
         e.summary = format!(
-            "{}; {what} checks the addresses in the answer, which are not known before the lookup (no cached answer of this client's to check)",
+            "{}; {what} checks the addresses in the answer, which are not known before the lookup (no cached answer was checked)",
             e.summary
         );
     }
@@ -984,6 +986,12 @@ fn answer_filter_step(
         );
     }
     e.answer_filter = Some(info);
+}
+
+/// Whether a rewrite to a name (or safe search) looks the target up for `qtype`: HTTPS and
+/// SVCB questions get no records without a lookup (`Pipeline::safe_search`).
+fn looks_up_rewrite(qtype: u16) -> bool {
+    !matches!(qtype, rtype::HTTPS | rtype::SVCB)
 }
 
 /// [`answer_filter_step`] for a name the query is answered through (a rewrite's target), whose

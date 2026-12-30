@@ -501,12 +501,12 @@ rebinding_allow = ["plex.direct", "home.example.com"]   # names allowed to answe
 block_answer_ips = ["203.0.113.0/24"]         # answers in these networks are refused for any name
 ```
 - With `rebinding_protection`, answers in private (10/8, 172.16/12, 192.168/16, fc00::/7, fec0::/10), loopback, link-local, CGNAT (100.64/10), and unspecified ranges are blocked, with the block answer and the reason in the query log. Cached answers are checked too, and a paused group isn't filtered.
-- **What is checked:** the addresses of A and AAAA answers, and the `ipv4hint` and `ipv6hint` addresses of HTTPS and SVCB answers. An IPv6 address that carries an IPv4 one is judged by the IPv4 one: IPv4-mapped (`::ffff:0:0/96`), IPv4-compatible (`::/96`), NAT64's well-known prefix (`64:ff9b::/96`) and 6to4 (`2002::/16`). [DNS64](#dns64) makes no address from an A answer that is refused.
+- **What is checked:** the addresses of A and AAAA answers, and the `ipv4hint` and `ipv6hint` addresses of HTTPS and SVCB answers. An IPv6 address that carries an IPv4 one is judged by that one too, by the protection and by `block_answer_ips`: IPv4-mapped (`::ffff:0:0/96`), IPv4-compatible (`::/96`), IPv4-translated (`::ffff:0:0:0/96`), NAT64's well-known prefix (`64:ff9b::/96`), the group's own `dns64_prefix`, and 6to4 (`2002::/16`). [DNS64](#dns64) makes no address from an A answer that is refused.
 - **Which names are exempt.** It is the name your device asked for that counts, not the names the answer passes through:
   - a name under a domain in the group's `rebinding_allow`;
   - a name under a domain that a `[[route]]` forwards (`match_suffix`, conditional forwarding to your router or AD server), **for the queries that route takes**: a route with `match_group` exempts for those groups' devices, and one with `match_qtype` for those types. A route for `.` (everything), and a route without `match_suffix`, exempt nothing.
   - Your [local records](#local-records) and zones are never filtered. A local CNAME to a name that is looked up is judged by that target's name.
-- **A name of yours is refused?** Add the name your device asks for, or its domain, to `rebinding_allow` (for an alias, the alias itself). [Explain](blocking.md#why-was-it-blocked-explain) says whether a name is exempt, and by what.
+- **A name of yours is refused?** Add it, or its domain, to `rebinding_allow`. Use the name your device asks for, also when that is a public alias (a CNAME) of another name. For a [local CNAME record](#local-records) or a rewrite to a name, add the **target** instead: that is the name that is looked up. [Explain](blocking.md#why-was-it-blocked-explain) says whether a name is exempt, and by what.
 - `block_answer_ips` refuses answers in any network you list, whatever the name, exempt or not (a known-bad range, or your own WAN address).
 
 ### Safe search

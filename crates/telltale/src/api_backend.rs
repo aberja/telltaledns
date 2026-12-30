@@ -3293,8 +3293,17 @@ impl Backend for ApiBackend {
         // isn't; a MAC the caller gave is theirs and comes back.
         let hide_mac = mac.is_none() && cfg.telemetry.qlog.privacy_level >= 2;
         // REQ: FLT-013 (ADR-246, GitHub issue #152) — live answer records from local data or
-        // this node's cache.
-        let records = self.explain_records(&e.name, e.qtype, e.outcome, &e.client.groups, e.view);
+        // this node's cache. REQ: FLT-015 (ADR-328) — none when the answer filter refuses the
+        // cached answer: the client is not given them.
+        let refused = e
+            .answer_filter
+            .as_ref()
+            .is_some_and(|a| a.outcome == crate::explain::AnswerOutcome::Refused);
+        let records = if refused {
+            Vec::new()
+        } else {
+            self.explain_records(&e.name, e.qtype, e.outcome, &e.client.groups, e.view)
+        };
         // REQ: OBS-048 (ADR-308) — what decided the filtering step, and the quick rule when one did.
         let decided = e.decided_by;
         let deciding_rule = e.deciding_rule.map(|q| self.deciding_rule_info(q));

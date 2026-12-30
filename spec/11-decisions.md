@@ -7476,10 +7476,11 @@ REQ: NFR-001, OPS-001.
 - **Exempt names are judged by the query.** A name is exempt when the *asked* name is under a `rebinding_allow` entry, or when a `[[route]]` forwards this query by a domain the name is under: the route's `match_group` and `match_qtype` count, the root (`.`) is not a domain, and a route without `match_suffix` names none. The names an answer passes through exempt nothing. A local CNAME's or a rewrite's target is looked up, so it is judged by its own name (ADR-293).
 - **`block_answer_ips` has no exemption**, as documented: neither `rebinding_allow` nor a route lifts it.
 - **What is an address of an answer:** A and AAAA records, and the `ipv4hint` and `ipv6hint` of HTTPS and SVCB records in the answer section. A refused hint refuses the whole answer, as a refused address does. The authority and additional sections are not read.
-- **Private** also covers the deprecated site-local range `fec0::/10`, and an IPv6 address that carries an IPv4 address is judged by that one: IPv4-mapped, IPv4-compatible (`::/96`), NAT64's well-known prefix (`64:ff9b::/96`, RFC 6052) and 6to4 (`2002::/16`).
+- **Private** also covers the deprecated site-local range `fec0::/10`, and an IPv6 address that carries an IPv4 address is judged by that one: IPv4-mapped, IPv4-compatible (`::/96`, not `::` and `::1`), IPv4-translated (`::ffff:0:0:0/96`, RFC 2765), NAT64's well-known prefix (`64:ff9b::/96`, RFC 6052) and 6to4 (`2002::/16`). Under the group's own `dns64_prefix` it is refused if the address itself or the one it carries is private.
+- **`block_answer_ips` matches the carried IPv4 address too,** in all those forms and under the group's `dns64_prefix`.
 - **DNS64 (DNS-016)** synthesizes nothing from an A answer the client's group would be refused: the AAAA query keeps its own answer (no records).
 - **A block answer that can't be built** in the response buffer (very many `block_ips`) becomes SERVFAIL, whatever decided the block: the query stays blocked, and an answer that is to be replaced is never sent. One function builds every block reply.
-- **Explain (FLT-013)** reports, for an address query that is looked up, what the filter does (`answerFilter`): refused (with the address), passes, unknown without a fresh cached answer of the client's upstream group, paused, or not checked; and whether the name is exempt, by `rebinding_allow` or by a route, and by which domain.
+- **Explain (FLT-013)** reports, for an address query that is looked up, what the filter does (`answerFilter`): refused (with the address, and then without the answer records), passes, unknown without a fresh cached answer of the client's upstream group, paused, or not checked; and whether the name is exempt, by `rebinding_allow` or by a route, and by which domain.
 
 The exemption is worked out only when an answer holds a private address, with the router's own selection, without allocating; an answer without one costs no more than before apart from reading HTTPS and SVCB parameters.
 
@@ -7488,9 +7489,9 @@ The exemption is worked out only when an answer holds a private address, with th
 - *Strip refused hints and keep the HTTPS record:* needs the record rewritten on the query path; refusing matches what A and AAAA do.
 - *Answer a DNS64 AAAA query with the block answer and log it as blocked:* more visible, and a larger change in what such a client gets; the A query is blocked and logged.
 - *Count multicast and `240.0.0.0/4` as private:* not addresses of one's own network; `block_answer_ips` refuses them where wanted.
-- *Count a NAT64 prefix of one's own (`dns64_prefix`) or `64:ff9b:1::/48`:* not done; `block_answer_ips` can refuse a range.
+- *Count `64:ff9b:1::/48` (RFC 8215), or a NAT64 prefix TelltaleDNS is not told of:* where the IPv4 address sits in them depends on the network; `block_answer_ips` can refuse the range.
 
-**Consequences:** the rules above are the protection; a name of one's own that they don't exempt is refused until the name a device asks for, or its domain, is in `rebinding_allow`, which is what to check after an upgrade if a service stops resolving (the query log shows the block with `answer_ip`, and Explain says whether the name is exempt). A route that sends everything to a resolver on the LAN exempts nothing by itself: list the local domains in `rebinding_allow`, or turn the protection off for the group. Explain's answer gains the `answerFilter` field.
+**Consequences:** the rules above are the protection; a name of one's own that they don't exempt is refused until the name that is looked up, or its domain, is in `rebinding_allow`: the name a device asks for (a public alias included), or, for a local CNAME or a rewrite to a name, the target. That is what to check after an upgrade if a service stops resolving (the query log shows the block with `answer_ip`, and Explain says whether the name is exempt). A route that sends everything to a resolver on the LAN exempts nothing by itself: list the local domains in `rebinding_allow`, or turn the protection off for the group. Explain's answer gains the `answerFilter` field.
 
 REQ: FLT-015, FLT-013, DNS-016.
 

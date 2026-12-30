@@ -2472,3 +2472,42 @@ fn flt_015_explain_agrees_with_the_answer_filter() {
         );
     }
 }
+
+// REQ: FLT-013, FLT-015 (ADR-328) — Explain claims no address check where the query path makes
+// none: a name the answer points to blocks it first, or a rewritten name's HTTPS question is not
+// looked up.
+#[test]
+fn flt_013_explain_claims_no_address_check_that_is_not_made() {
+    let rewriting = "[[group]]\nname = \"rw\"\nnetworks = [\"10.0.7.0/24\"]\nrebinding_protection = true\nrewrite = [{ domain = \"printer.example\", answer = \"t.example.org\" }]\n";
+    let (p, sources, cache) = setup_cached(&filtered_config(rewriting));
+    cache_chain(
+        &p,
+        &cache,
+        "www.example.org",
+        rtype::A,
+        &["ads.example.com"],
+    );
+    let e = ask_chain(
+        &p,
+        &sources,
+        &cache,
+        "www.example.org",
+        rtype::A,
+        DEFAULT_DEVICE,
+    );
+    assert_eq!(
+        filtered(&e).outcome,
+        AnswerOutcome::NotChecked,
+        "{}",
+        e.summary
+    );
+    assert!(!e.summary.contains("passes"), "{}", e.summary);
+
+    let rewritten = |qtype| ask_chain(&p, &sources, &cache, "printer.example", qtype, "10.0.7.5");
+    assert!(rewritten(rtype::A).answer_filter.is_some());
+    for qtype in [rtype::HTTPS, rtype::SVCB] {
+        let e = rewritten(qtype);
+        assert!(e.answer_filter.is_none(), "{}", e.summary);
+        assert!(!e.summary.contains("checks the addresses"), "{}", e.summary);
+    }
+}
