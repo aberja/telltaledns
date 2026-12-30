@@ -3899,7 +3899,7 @@
           "config"
         ],
         "summary": "Create, rename, or change a device (API-010).",
-        "description": "Names devices across every view: the query log, live tail, charts, and history (names\nare resolved when read, so earlier queries are relabelled too). To rename, send the new\n`name` in the body. Devices defined in the config files are read-only here (409); on a\nprimary promoted from replica, devices inherited from the cluster version it builds on can\nbe edited or renamed through the API (ADR-243). The change is checked against the\nconfiguration the node applies (ADR-040, ADR-191): those files or that version, every\ndevice and setting made through the API, and the change.\nNeeds the operator role (or a `write` token).",
+        "description": "Names devices across every view: the query log, live tail, charts, and history (names\nare resolved when read, so earlier queries are relabelled too). To rename, send the new\n`name` in the body. Devices defined in the config files are read-only here (409); on a\nprimary promoted from replica, devices inherited from the cluster version it builds on can\nbe edited or renamed through the API (ADR-243). The change is checked against the\nconfiguration the node applies (ADR-040, ADR-191): those files or that version, every\ndevice and setting made through the API, and the change.\n\nThe body replaces the device. With no `groups` (left out or `[]`) it has none of its own and\nkeeps its network's group, else `default`. Releases up to 0.14.0 stored `[\"default\"]` for such a\nchange: a device saved then has it until it is saved with `[]`. A network in `match` with bits\nset past its prefix is refused (422).\nNeeds the operator role (or a `write` token).",
         "operationId": "put_client",
         "parameters": [
           {
@@ -3981,7 +3981,7 @@
             }
           },
           "422": {
-            "description": "The resulting configuration is invalid (e.g. an unknown group, or a match key another device has: the hint names that device to whoever may read every device); nothing is stored.",
+            "description": "The resulting configuration is invalid (e.g. an unknown group, a match key another device has (the hint names that device to whoever may read every device), or a network with bits set past its prefix (the detail names the network meant)); nothing is stored.",
             "content": {
               "application/json": {
                 "schema": {
@@ -11208,7 +11208,7 @@
           "config"
         ],
         "summary": "Import the settings from a settings file, or devices from a CSV (a preview first; one change to apply it).",
-        "description": "The body is a settings file (the answer of `GET /api/v1/settings/export`, `text/plain` or\n`application/toml`, at most 2 MiB). By default this only checks it and answers what an import\nwould do (`dryRun: true`): for each entry of the kinds read (`kinds`) `add` (it is new here),\n`unchanged` (the same entry is stored here already), `conflict` (an entry of that name exists and\nis not the same, or a config file or the cluster version this node builds on defines it: the\nimport never replaces one, and there is no way to ask it to), `refused` (it cannot be imported:\nit names a file on this machine, which is never imported, or a program or socket upstream, or a\nreference to something that does not exist, or any other content this node refuses; nothing is\nstored while one is), `needs_value` (a credential was taken out of the entry when the file was\nwritten and has not been put back: the entry is not created) or `left_out` (an expired rule or\nmute). To import, repeat the request with `dryRun=false` and `If-Match` set to the preview's\n`configVersion`: every `add` entry is stored in ONE change (in the order upstreams, upstream\ngroups, lists, schedules, groups, devices, local names, forwarded domains, quick rules, mutes),\nor none is, and the node reloads once. **An import cannot be undone through the API**: take a\nbackup first (`telltale backup create`). If the reload fails after the change was stored, the\nanswer is a `500` that names the entries (they are saved, not applied). A change made since the\npreview (another version) stores nothing (`412`). Needs the operator role and a person: an agent\ntoken is refused whatever its scopes. A replica answers `409` and names the primary; a cluster\nwhose configuration comes from Git answers `409` (`gitops_managed`), and on a node whose\nconfiguration source is Git the answer carries `keepInGit`. One import is checked at a time on a\nnode (`503` with `Retry-After` for another). `Idempotency-Key` is honoured for an import. Audited\nas `settings.import` with the counts and the names, never the file.\n\n**Devices from a CSV** (`format=csv`, the body at most 256 KiB of UTF-8): a header row with a\n`name` column (or `hostname`, `device`) and at least one of `ip` (IP or CIDR), `mac` and `match`\n(any match key, `id:<client-id>` too), and optionally `group` and `kind`; comma, semicolon or\ntab; several values in a cell are separated by `|` or `;`; other columns are ignored and named\nin a warning. Rows of one name are one device. It only adds: an existing device is `unchanged`\nor `conflict`, as is one whose address another device holds or would lose its groups to. A\nmissing group is `refused`, so nothing is stored. A device with no group keeps its network's\ngroup. Each `add` entry's `warnings` say what will be stored. An apply needs `If-Match` AND the\npreview's `planHash`. The check of MAC addresses uses only what this node sees at that moment.",
+        "description": "The body is a settings file (the answer of `GET /api/v1/settings/export`, `text/plain` or\n`application/toml`, at most 2 MiB). By default this only checks it and answers what an import\nwould do (`dryRun: true`): for each entry of the kinds read (`kinds`) `add` (it is new here),\n`unchanged` (the same entry is stored here already), `conflict` (an entry of that name exists and\nis not the same, or a config file or the cluster version this node builds on defines it: the\nimport never replaces one, and there is no way to ask it to), `refused` (it cannot be imported:\nit names a file on this machine, which is never imported, or a program or socket upstream, or a\nreference to something that does not exist, or any other content this node refuses; nothing is\nstored while one is), `needs_value` (a credential was taken out of the entry when the file was\nwritten and has not been put back: the entry is not created) or `left_out` (an expired rule or\nmute). To import, repeat the request with `dryRun=false` and `If-Match` set to the preview's\n`configVersion`: every `add` entry is stored in ONE change (in the order upstreams, upstream\ngroups, lists, schedules, groups, devices, local names, forwarded domains, quick rules, mutes),\nor none is, and the node reloads once. **An import cannot be undone through the API**: take a\nbackup first (`telltale backup create`). If the reload fails after the change was stored, the\nanswer is a `500` that names the entries (they are saved, not applied). A change made since the\npreview (another version) stores nothing (`412`). Needs the operator role and a person: an agent\ntoken is refused whatever its scopes. A replica answers `409` and names the primary; a cluster\nwhose configuration comes from Git answers `409` (`gitops_managed`), and on a node whose\nconfiguration source is Git the answer carries `keepInGit`. One import is checked at a time on a\nnode (`503` with `Retry-After` for another). `Idempotency-Key` is honoured for an import. Audited\nas `settings.import` with the counts and the names, never the file.\n\nA device (`[[client]]`) without `groups` is stored with none and keeps its network's group; one\nstored with `[\"default\"]` is then not the same entry. Addresses are compared as for a CSV\n(below). A new device with a network that has bits set past its prefix is `refused`.\n\n**Devices from a CSV** (`format=csv`, the body at most 256 KiB of UTF-8): a header row with a\n`name` column (or `hostname`, `device`) and at least one of `ip` (IP or CIDR), `mac` and `match`\n(any match key, `id:<client-id>` too), and optionally `group` and `kind`; comma, semicolon or\ntab; several values in a cell are separated by `|` or `;`; other columns are ignored and named\nin a warning. Rows of one name are one device. It only adds: an existing device is `unchanged`\nor `conflict`, as is one whose address another device holds or would lose its groups to. A\nmissing group is `refused`, so nothing is stored. A device with no group keeps its network's\ngroup. Each `add` entry's `warnings` say what will be stored. An apply needs `If-Match` AND the\npreview's `planHash`. The check of MAC addresses uses only what this node sees at that moment.",
         "operationId": "settings_import",
         "parameters": [
           {
@@ -17415,7 +17415,7 @@
             "items": {
               "type": "string"
             },
-            "description": "Highest priority first."
+            "description": "The device's own groups, highest priority first; empty when it has none\n(`effectiveGroups` then says what applies)."
           },
           "groupsBySite": {
             "type": "array",
@@ -17504,7 +17504,7 @@
             "items": {
               "type": "string"
             },
-            "description": "Groups, highest priority first (default `[\"default\"]`)."
+            "description": "Groups, highest priority first. They replace the stored ones. Left out or `[]`: the device\nhas no group of its own and keeps its network's group, else `default` (ADR-050);\n`[\"default\"]` puts it in `default` whatever its network's group is."
           },
           "kind": {
             "type": [
@@ -17519,7 +17519,7 @@
             "items": {
               "type": "string"
             },
-            "description": "How to recognize it: IPs, CIDRs, MACs (`aa:bb:cc:dd:ee:ff`), or `id:<client-id>`.",
+            "description": "How to recognize it: IPs, CIDRs, MACs (`aa:bb:cc:dd:ee:ff`), or `id:<client-id>`. A\nnetwork has no bits set past its prefix (`192.168.1.5/24` is refused) and an IPv4 network\nis written as one.",
             "example": [
               "192.168.1.42"
             ]
@@ -22642,7 +22642,7 @@
                   "items": {
                     "type": "string"
                   },
-                  "description": "Highest priority first."
+                  "description": "The device's own groups, highest priority first; empty when it has none\n(`effectiveGroups` then says what applies)."
                 },
                 "groupsBySite": {
                   "type": "array",

@@ -1370,6 +1370,11 @@ export interface paths {
          *     be edited or renamed through the API (ADR-243). The change is checked against the
          *     configuration the node applies (ADR-040, ADR-191): those files or that version, every
          *     device and setting made through the API, and the change.
+         *
+         *     The body replaces the device. With no `groups` (left out or `[]`) it has none of its own and
+         *     keeps its network's group, else `default`. Releases up to 0.14.0 stored `["default"]` for such a
+         *     change: a device saved then has it until it is saved with `[]`. A network in `match` with bits
+         *     set past its prefix is refused (422).
          *     Needs the operator role (or a `write` token).
          */
         put: operations["put_client"];
@@ -3282,6 +3287,10 @@ export interface paths {
          *     configuration source is Git the answer carries `keepInGit`. One import is checked at a time on a
          *     node (`503` with `Retry-After` for another). `Idempotency-Key` is honoured for an import. Audited
          *     as `settings.import` with the counts and the names, never the file.
+         *
+         *     A device (`[[client]]`) without `groups` is stored with none and keeps its network's group; one
+         *     stored with `["default"]` is then not the same entry. Addresses are compared as for a CSV
+         *     (below). A new device with a network that has bits set past its prefix is `refused`.
          *
          *     **Devices from a CSV** (`format=csv`, the body at most 256 KiB of UTF-8): a header row with a
          *     `name` column (or `hostname`, `device`) and at least one of `ip` (IP or CIDR), `mac` and `match`
@@ -5451,7 +5460,10 @@ export interface components {
              *     when it depends on the address it's seen at (a device known only by MAC).
              */
             effectiveGroups?: string[];
-            /** @description Highest priority first. */
+            /**
+             * @description The device's own groups, highest priority first; empty when it has none
+             *     (`effectiveGroups` then says what applies).
+             */
             groups: string[];
             /**
              * @description REQ: FLT-005, AGT-004 (ADR-220) — set when the groups that apply depend on the site of the
@@ -5503,7 +5515,11 @@ export interface components {
         };
         /** @description A device to create, rename, or change (`PUT /api/v1/clients/{name}`, API-010). */
         ClientInput: {
-            /** @description Groups, highest priority first (default `["default"]`). */
+            /**
+             * @description Groups, highest priority first. They replace the stored ones. Left out or `[]`: the device
+             *     has no group of its own and keeps its network's group, else `default` (ADR-050);
+             *     `["default"]` puts it in `default` whatever its network's group is.
+             */
             groups?: string[];
             /**
              * @description REQ: OBS-025 — what kind of device it is (`camera`, `tv`, `unknown` to stop guessing);
@@ -5512,7 +5528,9 @@ export interface components {
              */
             kind?: string | null;
             /**
-             * @description How to recognize it: IPs, CIDRs, MACs (`aa:bb:cc:dd:ee:ff`), or `id:<client-id>`.
+             * @description How to recognize it: IPs, CIDRs, MACs (`aa:bb:cc:dd:ee:ff`), or `id:<client-id>`. A
+             *     network has no bits set past its prefix (`192.168.1.5/24` is refused) and an IPv4 network
+             *     is written as one.
              * @example [
              *       "192.168.1.42"
              *     ]
@@ -7758,7 +7776,10 @@ export interface components {
                  *     when it depends on the address it's seen at (a device known only by MAC).
                  */
                 effectiveGroups?: string[];
-                /** @description Highest priority first. */
+                /**
+                 * @description The device's own groups, highest priority first; empty when it has none
+                 *     (`effectiveGroups` then says what applies).
+                 */
                 groups: string[];
                 /**
                  * @description REQ: FLT-005, AGT-004 (ADR-220) — set when the groups that apply depend on the site of the
@@ -14801,7 +14822,7 @@ export interface operations {
                     "application/json": components["schemas"]["Problem"];
                 };
             };
-            /** @description The resulting configuration is invalid (e.g. an unknown group, or a match key another device has: the hint names that device to whoever may read every device); nothing is stored. */
+            /** @description The resulting configuration is invalid (e.g. an unknown group, a match key another device has (the hint names that device to whoever may read every device), or a network with bits set past its prefix (the detail names the network meant)); nothing is stored. */
             422: {
                 headers: {
                     [name: string]: unknown;

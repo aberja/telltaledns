@@ -1202,7 +1202,8 @@ pub struct ClientInfo {
     /// IPs, CIDRs, MACs, or `id:<client-id>` this device is recognized by.
     #[serde(rename = "match")]
     pub matches: Vec<String>,
-    /// Highest priority first.
+    /// The device's own groups, highest priority first; empty when it has none
+    /// (`effectiveGroups` then says what applies).
     pub groups: Vec<String>,
     /// `file` (defined in the config files: read-only here) or `api` (named in the UI or
     /// through the API: editable with `PUT /clients/{name}`).
@@ -1590,11 +1591,15 @@ pub struct ClientInput {
     /// The new name, to rename the device (default: the name in the path).
     #[schema(example = "Living room TV")]
     pub name: Option<String>,
-    /// How to recognize it: IPs, CIDRs, MACs (`aa:bb:cc:dd:ee:ff`), or `id:<client-id>`.
+    /// How to recognize it: IPs, CIDRs, MACs (`aa:bb:cc:dd:ee:ff`), or `id:<client-id>`. A
+    /// network has no bits set past its prefix (`192.168.1.5/24` is refused) and an IPv4 network
+    /// is written as one.
     #[serde(rename = "match")]
     #[schema(example = json!(["192.168.1.42"]))]
     pub matches: Vec<String>,
-    /// Groups, highest priority first (default `["default"]`).
+    /// Groups, highest priority first. They replace the stored ones. Left out or `[]`: the device
+    /// has no group of its own and keeps its network's group, else `default` (ADR-050);
+    /// `["default"]` puts it in `default` whatever its network's group is.
     #[serde(default)]
     pub groups: Vec<String>,
     /// REQ: OBS-025 — what kind of device it is (`camera`, `tv`, `unknown` to stop guessing);
