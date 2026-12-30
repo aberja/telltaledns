@@ -7479,7 +7479,7 @@ REQ: NFR-001, OPS-001.
 - **Private** also covers the deprecated site-local range `fec0::/10`, and an IPv6 address that carries an IPv4 address is judged by that one: IPv4-mapped, IPv4-compatible (`::/96`, not `::` and `::1`), IPv4-translated (`::ffff:0:0:0/96`, RFC 2765), NAT64's well-known prefix (`64:ff9b::/96`, RFC 6052) and 6to4 (`2002::/16`). Under the group's own `dns64_prefix` it is refused if the address itself or the one it carries is private.
 - **`block_answer_ips` matches the carried IPv4 address too,** in all those forms and under the group's `dns64_prefix`.
 - **DNS64 (DNS-016)** synthesizes nothing from an A answer the client's group would be refused: the AAAA query keeps its own answer (no records).
-- **A block answer that can't be built** in the response buffer (very many `block_ips`) becomes SERVFAIL, whatever decided the block: the query stays blocked, and an answer that is to be replaced is never sent. One function builds every block reply.
+- **A block answer that doesn't fit** the reply (very many `block_ips`) is never sent in part (the owner, 2026-12-30): over UDP the reply is truncated (TC, no records), so the client asks again over TCP and gets the configured block answer; over a stream, whose buffer holds the largest DNS message, an answer that still doesn't fit becomes SERVFAIL. Either way the query stays blocked, whatever decided the block, and an answer that is to be replaced is never sent. One function builds every block reply. A rewrite's or safe search's reply stays truncated when its target's is.
 - **Explain (FLT-013)** reports, for an address query that is looked up, what the filter does (`answerFilter`): refused (with the address, and then without the answer records), passes, unknown without a fresh cached answer of the client's upstream group, paused, or not checked; and whether the name is exempt, by `rebinding_allow` or by a route, and by which domain.
 
 The exemption is worked out only when an answer holds a private address, with the router's own selection, without allocating; an answer without one costs no more than before apart from reading HTTPS and SVCB parameters.
@@ -7488,6 +7488,7 @@ The exemption is worked out only when an answer holds a private address, with th
 - *Work out the route exemption once per group when the configuration is read:* cheaper by one route selection per answer with a private address, but it can't follow the groups a device is in besides its primary one, or the query type, as routing does.
 - *Strip refused hints and keep the HTTPS record:* needs the record rewritten on the query path; refusing matches what A and AAAA do.
 - *Answer a DNS64 AAAA query with the block answer and log it as blocked:* more visible, and a larger change in what such a client gets; the A query is blocked and logged.
+- *SERVFAIL over UDP too, for a block answer that doesn't fit:* simpler, but a client would never get the configured block answer.
 - *Count multicast and `240.0.0.0/4` as private:* not addresses of one's own network; `block_answer_ips` refuses them where wanted.
 - *Count `64:ff9b:1::/48` (RFC 8215), or a NAT64 prefix TelltaleDNS is not told of:* where the IPv4 address sits in them depends on the network; `block_answer_ips` can refuse the range.
 

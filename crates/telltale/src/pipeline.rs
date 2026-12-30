@@ -1371,13 +1371,16 @@ impl Pipeline {
                     out,
                     st.policy.clients.primary_group(ident),
                     "quick rule",
+                    meta.transport,
                 );
                 return Response::Ready(self.finish(&q, out, len, meta.transport));
             }
             // REQ: FLT-003 — the filter decision (`spec/03` §3 step 6), before the cache.
             None => {
                 // REQ: FLT-010 (T7.10) — a schedule blocking everything for the group (bedtime).
-                if let Some(len) = self.schedule_block(&q, out, &st.policy, ident, oc) {
+                if let Some(len) =
+                    self.schedule_block(&q, out, &st.policy, ident, oc, meta.transport)
+                {
                     return ready(Some(self.finish(&q, out, len, meta.transport)));
                 }
                 // REQ: FLT-014 (T9.20) — list rewrites (`$dnsrewrite`) win over blocking.
@@ -1959,8 +1962,11 @@ impl Pipeline {
     ) -> Option<usize> {
         let oq = parse_query(orig).ok()?;
         let rc = u16::from(resp.get(3)? & 0x0F);
+        // REQ: DNS-005 (ADR-328) — a truncated target answer stays truncated, as a chased one
+        // does: it has no records to copy, and the client asks again over a stream.
+        let truncated = telltale_proto::header::flags(resp).tc();
         let mut b = ResponseBuilder::new(&oq, out, rc).ok()?;
-        if rc == rcode::NOERROR {
+        if rc == rcode::NOERROR && !truncated {
             b.answer_rdata(None, rtype::CNAME, 300, target.as_wire())
                 .ok()?;
             // REQ: DNS-010, FLT-014 (ADR-293) — correct names in copied records: a name in the data
@@ -1973,8 +1979,13 @@ impl Pipeline {
                 }
             }
         }
-        b.finish(response_edns(&oq, self.settings.edns_payload, None))
-            .ok()
+        let len = b
+            .finish(response_edns(&oq, self.settings.edns_payload, None))
+            .ok()?;
+        if truncated {
+            set_truncated(out);
+        }
+        Some(len)
     }
 
     /// `spec/03` §3 steps 2–4: access, rate limit, loop tag, ANY, special names. Returns the
@@ -2165,7 +2176,7 @@ impl Pipeline {
                     self.prefetch(req, key, sel.view);
                 }
                 oc.status = Status::Cached;
-                let len = match self.cname_block(&q, who, out, len) {
+                let len = match self.cname_block(&q, who, out, len, meta.transport) {
                     Some((blocked, rule)) => {
                         oc.status = Status::Blocked;
                         oc.rule = Some(rule);
@@ -2224,7 +2235,7 @@ impl Pipeline {
                 } else {
                     Status::Stale
                 };
-                let len = match self.cname_block(&q, who, out, len) {
+                let len = match self.cname_block(&q, who, out, len, meta.transport) {
                     Some((blocked, rule)) => {
                         oc.status = Status::Blocked;
                         oc.rule = Some(rule);
@@ -2305,23 +2316,44 @@ impl Pipeline {
         Some((ident, decision))
     }
 
-    /// REQ: FLT-008 (ADR-328) — the reply to a blocked query, whatever decided the block: the
-    /// client's group's block answer, or SERVFAIL if that can't be built in `out` (more
-    /// `block_ips` than it holds). The query stays blocked either way, and an answer that was to
-    /// be replaced never goes out.
-    fn block_answer(&self, q: &Query<'_>, out: &mut [u8], group: &Group, reason: &str) -> usize {
+    /// REQ: FLT-008, DNS-005 (ADR-328) — the reply to a blocked query, whatever decided the
+    /// block: the client's group's block answer. If that doesn't fit in `out` (more `block_ips`
+    /// than it holds), a UDP client gets a truncated reply (TC, no records) and asks again over
+    /// a stream, where the buffer holds the largest message; if it doesn't fit there either,
+    /// SERVFAIL. The query stays blocked, and an answer that was to be replaced never goes out.
+    fn block_answer(
+        &self,
+        q: &Query<'_>,
+        out: &mut [u8],
+        group: &Group,
+        reason: &str,
+        transport: Transport,
+    ) -> usize {
         if let Some(len) = self.configured_block_answer(q, out, group, reason) {
             return len;
         }
+        let truncate = transport == Transport::Udp;
+        let rc = if truncate {
+            rcode::NOERROR
+        } else {
+            rcode::SERVFAIL
+        };
         let edns = response_edns(
             q,
             self.settings.edns_payload,
             Some((group.block.ede_code, "")),
         );
-        ResponseBuilder::new(q, out, rcode::SERVFAIL)
+        let len = ResponseBuilder::new(q, out, rc)
             .ok()
-            .and_then(|b| b.finish(edns).ok())
-            .unwrap_or(0)
+            .and_then(|mut b| {
+                b.authoritative(truncate);
+                b.finish(edns).ok()
+            })
+            .unwrap_or(0);
+        if truncate && len > 0 {
+            set_truncated(out);
+        }
+        len
     }
 
     /// Builds the block answer for the client's group (FLT-008): null IP, NXDOMAIN, NODATA,
@@ -2382,6 +2414,7 @@ impl Pipeline {
         policy: &Policy,
         ident: Identity,
         oc: &mut Outcome,
+        transport: Transport,
     ) -> Option<usize> {
         let now = self.schedules.load();
         if now.block_all.is_empty() {
@@ -2399,7 +2432,7 @@ impl Pipeline {
             kind: RuleKind::Schedule,
             allow: false,
         });
-        Some(self.block_answer(q, out, group, reason))
+        Some(self.block_answer(q, out, group, reason, transport))
     }
 
     /// REQ: FLT-003, FLT-008 — answers a blocked query, or returns `None` to resolve normally.
@@ -2430,7 +2463,8 @@ impl Pipeline {
             .reasons
             .get(usize::from(a.list))
             .map_or("blocked", String::as_str);
-        let len = self.block_answer(q, out, f.clients.primary_group(ident), reason);
+        let group = f.clients.primary_group(ident);
+        let len = self.block_answer(q, out, group, reason, meta.transport);
         Some(Response::Ready(self.finish(q, out, len, meta.transport)))
     }
 
@@ -2443,6 +2477,7 @@ impl Pipeline {
         who: Who,
         out: &mut [u8],
         len: usize,
+        transport: Transport,
     ) -> Option<(usize, Rule)> {
         let st = self.state.load();
         let guard = self.filter.load();
@@ -2469,7 +2504,7 @@ impl Pipeline {
             if let Some((ident, group)) = answer_filter
                 && let Some(why) = self.refusal(&st, q, ident, group, &out[..len], &r, &mut exempt)
             {
-                let len = self.block_answer(q, out, group, why);
+                let len = self.block_answer(q, out, group, why, transport);
                 return Some((
                     len,
                     Rule {
@@ -2489,7 +2524,8 @@ impl Pipeline {
                 TargetBlock::Pass => {}
                 TargetBlock::Paused => return None, // paused: nothing to inspect
                 TargetBlock::Block(rule, reason, group) => {
-                    return Some((self.block_answer(q, out, group, reason), rule));
+                    let len = self.block_answer(q, out, group, reason, transport);
+                    return Some((len, rule));
                 }
             }
         }
@@ -2643,7 +2679,7 @@ impl Pipeline {
         };
         let len = bytes.len();
         bytes.resize(MAX_RESPONSE.max(len), 0);
-        if let Some((l, rule)) = self.cname_block(&q, who, &mut bytes, len) {
+        if let Some((l, rule)) = self.cname_block(&q, who, &mut bytes, len, transport) {
             let l = self.finish(&q, &mut bytes, l, transport);
             bytes.truncate(l);
             (bytes, Status::Blocked, Some(rule))
@@ -3420,6 +3456,12 @@ pub(crate) struct Dns64 {
     groups: Vec<Box<str>>,
     /// REQ: FLT-015 (ADR-328) — who asked, for the answer filter on the A lookup.
     who: Who,
+}
+
+/// Sets TC in the reply at the start of `out`.
+fn set_truncated(out: &mut [u8]) {
+    let flags = telltale_proto::header::flags(out).with(telltale_proto::FlagBit::Tc, true);
+    telltale_proto::header::set_flags(out, flags);
 }
 
 /// An internal lookup's cache result: the answer, or where to resolve it.

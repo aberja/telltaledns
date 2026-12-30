@@ -147,7 +147,7 @@ block_ttl = 60              # how long clients may cache the block
 ede = "filtered"            # "blocked" (EDE 15, default) or "filtered" (EDE 17: parental controls)
 ede_text = true             # name the list in the EDE text (set false to hide list names)
 ```
-With `custom_ip`, keep `block_ips` to a few addresses: when the block answer doesn't fit in the reply, the client gets SERVFAIL instead.
+With `custom_ip`, a long `block_ips` list may not fit in a UDP reply: the client is then told to ask again over TCP (a truncated reply) and gets the block answer there. Only a list too long for any DNS message gives SERVFAIL.
 
 `null_ip` is the default, as in Pi-hole and Technitium. Apps treat it as "unreachable" and give up quickly, while NXDOMAIN makes some apps retry or fall back to another resolver.
 
