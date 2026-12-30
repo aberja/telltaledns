@@ -29602,6 +29602,7 @@
           "nxdomain": {
             "type": "integer",
             "format": "int64",
+            "description": "Answers with the response code NXDOMAIN, whatever their source.",
             "minimum": 0
           },
           "queries": {
@@ -29618,6 +29619,7 @@
           "servfail": {
             "type": "integer",
             "format": "int64",
+            "description": "Answers with the response code SERVFAIL, whatever their source: this resolver's own\nfailures, and an upstream's, passed on or answered from cache.",
             "minimum": 0
           },
           "toUnixSeconds": {

@@ -286,7 +286,10 @@ pub struct Summary {
     /// Cache share of answered queries that weren't blocked or local, 0–100.
     pub cache_hit_percent: f64,
     pub forwarded: u64,
+    /// Answers with the response code NXDOMAIN, whatever their source.
     pub nxdomain: u64,
+    /// Answers with the response code SERVFAIL, whatever their source: this resolver's own
+    /// failures, and an upstream's, passed on or answered from cache.
     pub servfail: u64,
     /// Distinct clients seen in the hours the range overlaps (REQ: OBS-004): this hour's list,
     /// the previous hour's, and each stored hour's busiest 100, so ranges past the last two

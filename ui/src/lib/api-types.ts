@@ -10938,7 +10938,10 @@ export interface components {
             latency: components["schemas"]["LatencyRow"][];
             /** @description Cluster nodes that couldn't be read (CLU-002). */
             missingNodes?: string[];
-            /** Format: int64 */
+            /**
+             * Format: int64
+             * @description Answers with the response code NXDOMAIN, whatever their source.
+             */
             nxdomain: number;
             /** Format: int64 */
             queries: number;
@@ -10948,7 +10951,11 @@ export interface components {
              *     while it was refreshed in the background (`[cache] stale_answer_client_timeout_ms = 0`).
              */
             refreshed?: number;
-            /** Format: int64 */
+            /**
+             * Format: int64
+             * @description Answers with the response code SERVFAIL, whatever their source: this resolver's own
+             *     failures, and an upstream's, passed on or answered from cache.
+             */
             servfail: number;
             /** Format: int64 */
             toUnixSeconds: number;

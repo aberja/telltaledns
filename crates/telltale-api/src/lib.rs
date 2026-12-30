@@ -2318,8 +2318,11 @@ async fn stats_summary(
         s.cached += st("cached") + st("stale") + st("refreshed");
         s.refreshed += st("refreshed");
         s.forwarded += st("forwarded");
-        s.servfail += st("servfail");
-        s.nxdomain += u64::from(bucket.by_rcode.get("NXDOMAIN").copied().unwrap_or(0));
+        let rc = |k: &str| u64::from(bucket.by_rcode.get(k).copied().unwrap_or(0));
+        s.nxdomain += rc("NXDOMAIN");
+        // REQ: OBS-004 (GitHub issue #260) — by response code, as NXDOMAIN: an upstream's
+        // SERVFAIL passed on or cached counts too, not only status `servfail` (made here).
+        s.servfail += rc("SERVFAIL");
     }
     #[allow(clippy::cast_precision_loss)]
     let pct = |a: u64, b: u64| {

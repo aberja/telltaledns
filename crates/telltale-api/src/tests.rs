@@ -43,6 +43,9 @@ struct Fake {
     /// how many times that was asked.
     activity: Mutex<Option<crate::model::DeviceActivity>>,
     activity_reads: std::sync::atomic::AtomicUsize,
+    /// REQ: API-001 (GitHub issue #260) — the series also holds SERVFAIL answers: some the node
+    /// made itself, more passed on from an upstream or the cache.
+    servfails: std::sync::atomic::AtomicBool,
 }
 
 /// The one finding the fake reports.
@@ -227,6 +230,11 @@ impl Backend for Fake {
         by_status.insert("forwarded".to_owned(), 25);
         let mut by_rcode = BTreeMap::new();
         by_rcode.insert("NXDOMAIN".to_owned(), 3);
+        if self.servfails.load(std::sync::atomic::Ordering::SeqCst) {
+            // 2 made here (status `servfail`); 7 answered SERVFAIL in all.
+            by_status.insert("servfail".to_owned(), 2);
+            by_rcode.insert("SERVFAIL".to_owned(), 7);
+        }
         vec![
             TimeBucket {
                 start_unix_seconds: from_s,
@@ -2080,6 +2088,38 @@ async fn api_001_summary_is_derived_from_the_series() {
     assert_eq!(v["activeClients"], 1);
     assert_eq!(v["latency"][0]["p50Ms"], 0.03);
     assert!(fake.seen.lock().unwrap()[0].starts_with(&format!("timeseries Minute {}", NOW - 3600)));
+}
+
+// REQ: API-001, OBS-004 (GitHub issue #260) — SERVFAIL is counted by the response code, as
+// NXDOMAIN is: an upstream's SERVFAIL passed on (`forwarded`) or from the cache (`cached`) is one
+// too, not only those the node made itself (status `servfail`). Both series steps, and the MCP
+// overview that reads the route.
+#[tokio::test]
+async fn api_001_summary_counts_every_servfail_answer() {
+    let (app, fake) = app();
+    fake.servfails
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    for (from, step) in [("-1h", "Minute"), ("-72h", "Hour")] {
+        fake.seen.lock().unwrap().clear();
+        let (status, _, v) = get(&app, &format!("/api/v1/stats/summary?from={from}")).await;
+        assert_eq!(status, StatusCode::OK, "{v}");
+        assert!(
+            fake.seen.lock().unwrap()[0].starts_with(&format!("timeseries {step} ")),
+            "{from}"
+        );
+        assert_eq!(v["servfail"], 14, "{from}: {v}");
+    }
+    let v = mcp_call(
+        &app,
+        &app.bearer,
+        "get_overview",
+        serde_json::json!({"window": "-1h"}),
+    )
+    .await;
+    assert_eq!(
+        v["result"]["structuredContent"]["overview"]["servfail"], 14,
+        "{v}"
+    );
 }
 
 #[tokio::test]
