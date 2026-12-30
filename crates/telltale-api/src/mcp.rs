@@ -30,6 +30,8 @@ pub const MAX_ROWS: u64 = 200;
 pub const MAX_BYTES: usize = 32 * 1024;
 /// Most messages in one JSON-RPC batch: each runs in turn, with its REST calls (AGT-009).
 pub const MAX_BATCH: usize = 16;
+/// The newest cluster events `cluster_status` and its resource return (AGT-009).
+const CLUSTER_EVENTS: usize = 20;
 
 /// A tool's REST calls for its arguments: `(result key, GET path with query)`, or why the
 /// arguments are wrong.
@@ -822,7 +824,7 @@ pub fn tools() -> Vec<Tool> {
         },
         Tool {
             name: "cluster_status",
-            description: "Read-only. The cluster as this node sees it: members, roles, epochs, sync lag, versions, health checks, each node's machine (memory, CPU, disk, temperature, with the last hour and warnings), each node's maintenance window (until, reason, who), and recent events. On a standalone node it says so and still shows its machine.",
+            description: "Read-only. The cluster as this node sees it: members, roles, epochs, sync lag, versions, health checks, each node's machine (memory, CPU, disk, temperature: the latest sample and its warnings, not the hour of samples behind the web UI's trend lines), each node's maintenance window (until, reason, who), and the 20 newest events (eventsOmitted says how many older ones are left out). On a standalone node it says so and still shows its machine.",
             input_schema: || json!({"type": "object", "properties": {}, "additionalProperties": false}),
             calls: |_| Ok(vec![("cluster".into(), "/api/v1/cluster".into())]),
         },
@@ -2371,6 +2373,37 @@ fn changes_digest(page: &Value) -> Value {
     out
 }
 
+/// REQ: AGT-009, CLU-008 (GitHub issue #259) — the cluster view as an agent reads it: no hour of
+/// host samples (240 a node, which alone filled most of the 32 KiB; `latest` and its warnings
+/// stay) and the [`CLUSTER_EVENTS`] newest events, with `eventsOmitted` counting the rest. The REST
+/// route keeps both: the web UI draws them.
+fn compact_cluster(view: &mut Value) {
+    fn drop_history(host: Option<&mut Value>) {
+        if let Some(h) = host.and_then(Value::as_object_mut) {
+            h.remove("history");
+        }
+    }
+    let Some(map) = view.as_object_mut() else {
+        return;
+    };
+    // A standalone node's own machine, then each member's.
+    drop_history(map.get_mut("host"));
+    if let Some(Value::Array(nodes)) = map.get_mut("nodes") {
+        for n in nodes {
+            drop_history(n.get_mut("host"));
+        }
+    }
+    // Newest first, so what is cut off the end is the oldest.
+    let mut omitted = 0;
+    if let Some(Value::Array(events)) = map.get_mut("events") {
+        omitted = events.len().saturating_sub(CLUSTER_EVENTS);
+        events.truncate(CLUSTER_EVENTS);
+    }
+    if omitted > 0 {
+        map.insert("eventsOmitted".into(), json!(omitted));
+    }
+}
+
 /// Plan management tools: `(name, description, schema, readOnly, destructive, idempotent)`.
 fn plan_tools() -> Vec<(&'static str, &'static str, Value, bool, bool, bool)> {
     let id = || {
@@ -2425,7 +2458,7 @@ pub fn resources() -> Vec<Resource> {
             uri: "telltale://cluster/status",
             name: "cluster-status",
             title: "Cluster status",
-            description: "The cluster as this node sees it: members, roles, sync, versions, health checks, each node's machine, and recent events (or this node alone).",
+            description: "The cluster as this node sees it: members, roles, sync, versions, health checks, each node's machine (latest sample), and the 20 newest events (or this node alone).",
             reads: &[
                 ("cluster", "/api/v1/cluster"),
                 ("system", "/api/v1/system/info"),
@@ -3435,6 +3468,12 @@ impl Mcp {
                 );
             }
         }
+        // REQ: AGT-009 (GitHub issue #259)
+        if name == "cluster_status"
+            && let Some(view) = out.get_mut("cluster")
+        {
+            compact_cluster(view);
+        }
         // REQ: OBS-033 — the overview's changes: how many, and the latest three.
         if name == "get_overview"
             && let Some(page) = out.get("changes").cloned()
@@ -3446,7 +3485,16 @@ impl Mcp {
         let (text, truncated) = capped(&structured);
         let mut content = vec![json!({"type": "text", "text": text})];
         if truncated {
-            content.push(json!({"type": "text", "text": format!("(truncated at {} KiB: narrow the filters or page with `cursor`/`limit`)", MAX_BYTES / 1024)}));
+            // REQ: AGT-009 (GitHub issue #259) — only offer arguments to a tool that has some.
+            let takes_none = (tool.input_schema)()["properties"]
+                .as_object()
+                .is_none_or(serde_json::Map::is_empty);
+            let next = if takes_none {
+                "the JSON above is incomplete, and this tool takes no arguments to narrow it"
+            } else {
+                "narrow the filters or page with `cursor`/`limit`"
+            };
+            content.push(json!({"type": "text", "text": format!("(truncated at {} KiB: {next})", MAX_BYTES / 1024)}));
         }
         let mut result = json!({"content": content, "isError": all_failed});
         if !truncated {
@@ -3477,7 +3525,11 @@ impl Mcp {
         };
         let mut doc = serde_json::Map::new();
         for (key, path) in r.reads {
-            let (ok, body) = self.get(path, headers, client).await;
+            let (ok, mut body) = self.get(path, headers, client).await;
+            // REQ: AGT-009 (GitHub issue #259) — as the `cluster_status` tool.
+            if ok && *key == "cluster" {
+                compact_cluster(&mut body);
+            }
             doc.insert(
                 (*key).to_owned(),
                 if ok { body } else { json!({"error": body}) },

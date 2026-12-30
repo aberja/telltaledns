@@ -46,6 +46,8 @@ struct Fake {
     /// REQ: API-001 (GitHub issue #260) — the series also holds SERVFAIL answers: some the node
     /// made itself, more passed on from an upstream or the cache.
     servfails: std::sync::atomic::AtomicBool,
+    /// REQ: AGT-009 (GitHub issue #259) — the cluster view (`None`: a standalone node).
+    cluster: Mutex<Option<ClusterView>>,
 }
 
 /// The one finding the fake reports.
@@ -452,6 +454,29 @@ impl Backend for Fake {
             stale_days: None,
         };
         vec![list("ads"), list("quiet")]
+    }
+    fn cluster(&self) -> ClusterView {
+        self.cluster
+            .lock()
+            .unwrap()
+            .clone()
+            .unwrap_or_else(|| ClusterView {
+                enabled: false,
+                cluster_id: None,
+                name: None,
+                this_node: None,
+                newest_config_seq: 0,
+                healthy: true,
+                checks: Vec::new(),
+                nodes: Vec::new(),
+                events: Vec::new(),
+                authority: None,
+                conflicts: Vec::new(),
+                failover: None,
+                source: None,
+                host: None,
+                rollout: None,
+            })
     }
     fn list_hits(&self) -> BTreeMap<String, u64> {
         BTreeMap::from([("ads".to_owned(), 42)])
@@ -6546,6 +6571,11 @@ mod health_overview_tests;
 #[cfg(test)]
 #[path = "token_scopes_tests.rs"]
 mod token_scopes_tests;
+
+// REQ: AGT-009 (GitHub issue #259) — `cluster_status` within the answer's cap, in its own file.
+#[cfg(test)]
+#[path = "mcp_cluster_tests.rs"]
+mod mcp_cluster_tests;
 
 fn device(
     name: &str,
