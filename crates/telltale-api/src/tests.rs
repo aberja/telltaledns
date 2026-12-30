@@ -48,6 +48,8 @@ struct Fake {
     servfails: std::sync::atomic::AtomicBool,
     /// REQ: AGT-009 (GitHub issue #259) — the cluster view (`None`: a standalone node).
     cluster: Mutex<Option<ClusterView>>,
+    /// REQ: AGT-009 (GitHub issue #254) — the lists (`None`: the two small ones).
+    lists_now: Mutex<Option<Vec<ListInfo>>>,
 }
 
 /// The one finding the fake reports.
@@ -432,6 +434,9 @@ impl Backend for Fake {
             !self.lists_down.load(std::sync::atomic::Ordering::SeqCst),
             "a test read of the lists that fails"
         );
+        if let Some(lists) = self.lists_now.lock().unwrap().clone() {
+            return lists;
+        }
         // This node's own hits: 1 (the cluster's, from `list_hits`, are what the API shows).
         let list = |name: &str| ListInfo {
             name: name.into(),
@@ -6576,6 +6581,11 @@ mod token_scopes_tests;
 #[cfg(test)]
 #[path = "mcp_cluster_tests.rs"]
 mod mcp_cluster_tests;
+
+// REQ: AGT-009 (GitHub issue #254) — `list_effectiveness` in pages, in its own file.
+#[cfg(test)]
+#[path = "mcp_lists_tests.rs"]
+mod mcp_lists_tests;
 
 fn device(
     name: &str,

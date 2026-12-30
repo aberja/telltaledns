@@ -431,8 +431,14 @@ pub fn tools() -> Vec<Tool> {
         },
         Tool {
             name: "list_effectiveness",
-            description: "Read-only. Filter lists: size, last update, errors, hits since start, unique names (only that list has them), and which lists overlap. Find dead, failing, or redundant lists.",
-            input_schema: || json!({"type": "object", "properties": {}, "additionalProperties": false}),
+            description: "Read-only. Filter lists: size, last update, errors, hits since start, unique names (only that list has them), and which lists overlap. Find dead, failing, or redundant lists. Lists come by name, `total` of them; when an answer has `nextCursor`, call again with it as `cursor` until it has none. A list whose overlaps don't fit an answer says how many it left out (`overlapOmitted`). With `name`: that list alone with every overlap (`overlapTotal`, by the other list's name), each with the other list's `entries`, so names / entries says how much of either is inside the other; here `limit` and `cursor` page the overlaps. An overlap counts names both lists have at the same scope (exact, the name and its subdomains, or subdomains only): a name the other list covers only through a parent domain isn't counted, nor are regex and modifier rules (they are in `entries`), so it is a lower bound on coverage. Allow lists, shadow lists, and blocked services' own lists (svc-..., which have no row and so no `entries`) overlap too, and which groups use a list is in get_config, so look before dropping one.",
+            input_schema: || {
+                json!({"type": "object", "properties": {
+                "name": {"type": "string", "description": "One list, with all its overlaps."},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 200, "description": "Most lists (with name: most overlaps) in one answer (default 200; fewer when they don't fit)."},
+                "cursor": {"type": "string", "description": "From the previous answer's nextCursor, with the same name."}
+            }, "additionalProperties": false})
+            },
             calls: |_| Ok(vec![("lists".into(), "/api/v1/lists".into())]),
         },
         Tool {
@@ -2373,6 +2379,147 @@ fn changes_digest(page: &Value) -> Value {
     out
 }
 
+/// A string field of a row.
+fn field<'a>(row: &'a Value, key: &str) -> &'a str {
+    row.get(key).and_then(Value::as_str).unwrap_or_default()
+}
+
+/// The length of a value's JSON text.
+fn json_len(v: &Value) -> usize {
+    serde_json::to_string(v).map_or(0, |t| t.len())
+}
+
+/// REQ: AGT-009 — the rows after `cursor`, in `rows`' order (ascending by `key`): at most
+/// `limit`, while they and the cursor to the next page fit in `room` bytes of JSON; always at
+/// least one, so that paging moves on. With the cursor when rows remain.
+fn take_page(
+    rows: Vec<Value>,
+    key: &str,
+    cursor: Option<&str>,
+    limit: usize,
+    room: usize,
+) -> (Vec<Value>, Option<String>) {
+    let mut rest = rows
+        .into_iter()
+        .filter(|r| cursor.is_none_or(|c| field(r, key) > c))
+        .peekable();
+    let mut page: Vec<Value> = Vec::new();
+    let mut used = 0;
+    while page.len() < limit
+        && let Some(row) = rest.peek()
+    {
+        // The row and its comma, and the cursor if this row ends the page.
+        let need = used + json_len(row) + 1;
+        if !page.is_empty() && need + cursor_len(field(row, key)) > room {
+            break;
+        }
+        used = need;
+        page.extend(rest.next());
+    }
+    let next = match (rest.peek(), page.last()) {
+        (Some(_), Some(last)) => Some(field(last, key).to_owned()),
+        _ => None,
+    };
+    (page, next)
+}
+
+/// What `,"nextCursor":<name>` takes.
+fn cursor_len(name: &str) -> usize {
+    ",\"nextCursor\":".len() + json_len(&Value::from(name))
+}
+
+/// REQ: AGT-009 — a list's row that doesn't fit `room` by itself keeps the overlaps that do (most
+/// shared first, as they come) and counts the others in `overlapOmitted`.
+fn fit_row(row: &mut Value, room: usize) {
+    if json_len(row) <= room {
+        return;
+    }
+    let Some(Value::Array(all)) = row.get_mut("overlap").map(Value::take) else {
+        return;
+    };
+    let total = all.len();
+    row["overlap"] = json!([]);
+    row["overlapOmitted"] = json!(total);
+    let mut used = json_len(row);
+    let kept: Vec<Value> = all
+        .into_iter()
+        .take_while(|share| {
+            used += json_len(share) + 1;
+            used <= room
+        })
+        .collect();
+    row["overlapOmitted"] = json!(total - kept.len());
+    row["overlap"] = Value::Array(kept);
+}
+
+/// REQ: AGT-009, OBS-009 (GitHub issue #254) — what `list_effectiveness` answers from the read of
+/// `GET /api/v1/lists`, never cut mid-answer: a page of lists by name, or, with `name`, that list
+/// with a page of its overlaps, each with the other list's `entries`. A read that failed is left as
+/// it is; `Err` when there is no list of that name.
+fn page_lists(read: &mut Value, args: &Value) -> Result<(), String> {
+    let missing = read.get("missingNodes").map_or(2, json_len);
+    let Some(Value::Array(mut rows)) = read.get_mut("items").map(Value::take) else {
+        return Ok(());
+    };
+    rows.sort_by(|a, b| field(a, "name").cmp(field(b, "name")));
+    let cursor = s(args, "cursor");
+    let limit = args
+        .get("limit")
+        .and_then(Value::as_u64)
+        .unwrap_or(MAX_ROWS)
+        .clamp(1, MAX_ROWS);
+    let limit = usize::try_from(limit).unwrap_or(usize::MAX);
+    let name = s(args, "name");
+    read["items"] = json!([]);
+    if name.is_none() {
+        read["total"] = json!(rows.len());
+    }
+    // What the answer holds besides the rows: the read's other fields, the `lists` key, and the
+    // `missingNodes` beside it.
+    let around = json_len(read) + missing + r#"{"lists":,"missingNodes":}"#.len();
+    let room = MAX_BYTES.saturating_sub(around);
+    let (page, next) = if let Some(name) = name {
+        let entries: HashMap<String, Value> = rows
+            .iter()
+            .filter_map(|r| Some((field(r, "name").to_owned(), r.get("entries")?.clone())))
+            .collect();
+        let Some(at) = rows.iter().position(|r| field(r, "name") == name) else {
+            return Err(format!(
+                "no list `{name}`; call without `name` for the lists there are"
+            ));
+        };
+        let mut row = rows.swap_remove(at);
+        let mut shares = match row.get_mut("overlap").map(Value::take) {
+            Some(Value::Array(a)) => a,
+            _ => Vec::new(),
+        };
+        for share in &mut shares {
+            if let Some(n) = entries.get(field(share, "list")) {
+                share["entries"] = n.clone();
+            }
+        }
+        // By name: a refresh between two pages changes the counts, not the order.
+        shares.sort_by(|a, b| field(a, "list").cmp(field(b, "list")));
+        row["overlap"] = json!([]);
+        row["overlapTotal"] = json!(shares.len());
+        let room = room.saturating_sub(json_len(&row));
+        let (shares, next) = take_page(shares, "list", cursor.as_deref(), limit, room);
+        row["overlap"] = Value::Array(shares);
+        (vec![row], next)
+    } else {
+        for row in &mut rows {
+            let own = cursor_len(field(row, "name")) + 1;
+            fit_row(row, room.saturating_sub(own));
+        }
+        take_page(rows, "name", cursor.as_deref(), limit, room)
+    };
+    read["items"] = Value::Array(page);
+    if let Some(next) = next {
+        read["nextCursor"] = Value::String(next);
+    }
+    Ok(())
+}
+
 /// REQ: AGT-009, CLU-008 (GitHub issue #259) — the cluster view as an agent reads it: no hour of
 /// host samples (240 a node, which alone filled most of the 32 KiB; `latest` and its warnings
 /// stay) and the [`CLUSTER_EVENTS`] newest events, with `eventsOmitted` counting the rest. The REST
@@ -2535,7 +2682,7 @@ pub fn prompts() -> Vec<Prompt> {
             title: "Tune blocklists",
             description: "Which lists earn their place, which are dead weight, and what's blocked by mistake.",
             arguments: &[],
-            text: "Help me tune my blocklists.\n\n1. list_effectiveness: each list's size, update state, errors, and how many names it adds.\n2. top_items kind blocked (current and previous hour): what's blocked most.\n3. For blocked names that look like they break something (CDNs, login, payment, app APIs), explain_decision to see which list and rule blocks them.\n4. get_config section lists and groups: which groups use which lists.\n\nSuggest: lists to drop (dead, failing, or adding nothing), possible false positives to allow (and for whom), and gaps. Propose changes as plan_allow_domain, plan_block_domain, or plan_add_list plans with a reason; don't apply them.",
+            text: "Help me tune my blocklists.\n\n1. list_effectiveness: each list's size, update state, errors, and how many names it adds (follow nextCursor to the end; name=<list> gives everything one list overlaps).\n2. top_items kind blocked (current and previous hour): what's blocked most.\n3. For blocked names that look like they break something (CDNs, login, payment, app APIs), explain_decision to see which list and rule blocks them.\n4. get_config section lists and groups: which groups use which lists.\n\nSuggest: lists to drop (dead, failing, or adding nothing), possible false positives to allow (and for whom), and gaps. Propose changes as plan_allow_domain, plan_block_domain, or plan_add_list plans with a reason; don't apply them.",
         },
         Prompt {
             name: "upstream_health_review",
@@ -3467,6 +3614,13 @@ impl Mcp {
                     json!({"error": "no IP address known for this device"}),
                 );
             }
+        }
+        // REQ: AGT-009 (GitHub issue #254)
+        if name == "list_effectiveness"
+            && let Some(read) = out.get_mut("lists")
+            && let Err(e) = page_lists(read, &args)
+        {
+            return json!({"isError": true, "content": [{"type": "text", "text": format!("{name}: {e}")}]});
         }
         // REQ: AGT-009 (GitHub issue #259)
         if name == "cluster_status"
