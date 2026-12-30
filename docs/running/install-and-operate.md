@@ -434,7 +434,7 @@ The question, `--yes`, the token (an operator's or an administrator's; **no agen
 - Several addresses or groups go in one cell, separated by `|` or `;`. Rows with the same name are one device. If rows of one name give different MAC addresses or different IPv4 addresses (exports repeat names such as `iPhone`), they are refused: give the devices their own names, or put all the addresses of one device in one row.
 - A network must have no host bits set: `192.168.1.5/24` is refused (write `192.168.1.5` for that host, `192.168.1.0/24` for the network). A row with no name is skipped and counted.
 
-**Groups.** A group must exist already: a name that is not a group here refuses the whole file, so nothing is half-grouped. **A row with no group stores no group:** the device keeps the group of the network it is in (`[[group]] networks`), else `default`. Note that **saving such a device in the web UI puts it in `default`** (the Clients page and the device's name menu both write a group), so check its groups when you edit one. `PUT /api/v1/clients/{name}` and the settings file import do the same with an empty group list.
+**Groups.** A group must exist already: a name that is not a group here refuses the whole file, so nothing is half-grouped. **A row with no group stores no group:** the device keeps the group of the network it is in (`[[group]] networks`), else `default`. Editing it later (the web UI, `PUT /api/v1/clients/{name}`, a settings file) keeps it that way while no group is chosen ([which group a device gets](devices-and-groups.md#groups-for-your-networks-vlans)).
 
 **What happens to each device.** The preview lists for each new device the addresses, groups and kind that would be stored.
 - `add`: the name and addresses are new.

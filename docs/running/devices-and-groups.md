@@ -87,6 +87,7 @@ match = ["10.0.5.0/24"]                  # no groups: its network's group, else 
 - A device in several groups gets every list of all of them. Other settings, such as block mode, come from its highest-priority group.
 - The **Groups** page and `GET /api/v1/groups` add a group's queries, blocked counts and devices up over every node of the cluster; a device seen by several nodes counts once. Nodes that did not answer are named on the page, and their numbers are left out.
 - **How a query's device is recognized,** first match wins: client ID (`id:…`, from the DoH URL path `/dns-query/<id>` or the DoT/DoH server name `<id>.dns.example.com`) → MAC address, from a trusted router's EDNS option or from the MAC table (the kernel's neighbor table, then the MAC addresses your routers report: see below) → exact IP → the most specific CIDR → `default`.
+- **An address identifies one device.** A network is written with no bits set past its prefix (`192.168.1.0/24`, or `192.168.1.5` for that one host): a new `192.168.1.5/24` is refused, and the message says both. One already in a config file or stored by an earlier release still loads and still means the whole network, with a warning in the log. To fix a stored one, edit the device; a new device in a settings file with one is refused on import until you edit the file.
 - **MAC addresses** survive DHCP changes and IPv6 privacy addresses, which makes them the most dependable key for a home network. Where a query's MAC address comes from, in this order (the first that has one for the address wins):
   1. **The kernel's neighbor table** (ARP and IPv6 NDP), read every 60 s (`[clients] neighbor_refresh_secs`) while `[clients] neighbor_table` is on (the default). It only holds devices on the node's own subnets, and only with host networking (as on a Pi): in a container's bridge network or a Kubernetes pod, every query appears to come from the gateway.
   2. **The MAC addresses this node's routers report** ([Names from your router](routers.md#names-from-your-router-unifi-opnsense-mikrotik-fritzbox)): UniFi's connected clients, OPNsense's DHCP leases, MikroTik's bound leases, a FRITZ!Box's active hosts in its `client_subnets`.
@@ -187,6 +188,12 @@ networks = ["192.168.10.0/24"]
   `[[client]]` entry with its own `groups` still wins. Naming a device (in the UI or with a
   `[[client]]` entry without `groups`) keeps it in its network's group. Devices outside every
   network are in `default`.
+- **A device saved with no group has none:** the web UI with no group ticked, `PUT
+  /api/v1/clients/{name}` without `groups` (or with `[]`), and a settings file or CSV without them
+  all store no group. `["default"]` is a choice of its own: that device is in `default` whatever
+  its network. Releases up to 0.14.0 stored `default` for a save with no group, in the web UI and
+  the API. Those entries are left as they are, since they can't be told from a choice: to give one
+  its network's group again, edit it, untick `default`, and save.
 - **Filtering doesn't change** unless you give the group `lists`: a group without `lists` uses
   every list, like `default`.
 - **A network belongs to one group:** the same CIDR in two groups is a configuration error,

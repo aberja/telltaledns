@@ -147,9 +147,11 @@ match = ["10.0.5.0/24"]       # no groups: its network's group, else "default"</
     <div class="panel" id="name-api"><h3>API</h3>
 <pre><code>curl -X PUT 'https://dns.example.com/api/v1/clients/Living%20room%20TV?dryRun=true' \
   -H "authorization: Bearer $TOKEN" -H "content-type: application/json" \
-  -d '{"match": ["192.168.1.42"], "groups": ["default"]}'</code></pre>
+  -d '{"match": ["192.168.1.42"]}'</code></pre>
       <ul>
         <li>Without <code>dryRun</code> the change is saved, applied, and audited.</li>
+        <li>With no <code>groups</code> the device keeps its network's group, else <code>default</code> (releases up to 0.14.0 stored <code>default</code>). The body replaces the device.</li>
+        <li>A network is written with no host bits set (<code>192.168.1.5/24</code> is refused). An address identifies one device.</li>
         <li>Send <code>GET /api/v1/clients</code>'s <code>ETag</code> back as <code>If-Match</code> to refuse the write if the config changed meanwhile (412). An <code>Idempotency-Key</code> header makes retries safe.</li>
         <li>Send a new <code>name</code> in the body to rename; <code>DELETE /api/v1/clients/{name}</code> forgets a device.</li>
       </ul>
@@ -165,7 +167,7 @@ Living room TV,192.168.1.42,,kids,tv
 nas,192.168.1.10,aa:bb:cc:dd:ee:10,,</code></pre>
 <pre><code>telltale ctl import-devices devices.csv          # preview: changes nothing
 telltale ctl import-devices devices.csv --apply  # asks, then adds in one change</code></pre>
-  <p>A group must exist already. A row with no group keeps the device in its network's group (saving it in the web UI later puts it in <code>default</code>). A new entry that would take an address out of a network device's groups is skipped as a conflict. MAC addresses are checked only against what the server sees at that moment.</p>
+  <p>A group must exist already. A row with no group keeps the device in its network's group. A new entry that would take an address out of a network device's groups is skipped as a conflict. MAC addresses are checked only against what the server sees at that moment.</p>
   <p class="muted">Details: <a href="https://github.com/paimonsoror/telltaledns/blob/main/docs/running/install-and-operate.md#adding-devices-from-a-csv">Adding devices from a CSV</a>.</p>
 </section>
 

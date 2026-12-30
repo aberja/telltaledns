@@ -243,7 +243,7 @@
       "summary": "A device gets every blocklist of every group it's in; other settings (like how blocks are answered) come from its first group.",
       "when": "Some devices need stricter or looser rules than the rest.",
       "example": "Kids' tablets in a kids group with an extra adult-content list; a work laptop in an allowlist-heavy group.",
-      "caution": "Devices in no group use the default group.",
+      "caution": "A device with no group of its own uses its network's group, or else the default group.",
       "diagram": "blocked",
       "docs": "devices-and-groups#groups-and-devices"
     },

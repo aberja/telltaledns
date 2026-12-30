@@ -7465,3 +7465,32 @@ REQ: NFR-001, API-012.
 - *Supersedes in part ADR-322 (Accepted):* its number. ADR-322's text stays as it was.
 
 REQ: NFR-001, OPS-001.
+
+## ADR-329 — A written device keeps no group it wasn't given and names the network it means (Proposed)
+
+**Context:** FLT-005, FLT-006, API-010, API-014, API-018, ADR-040, ADR-050, ADR-191, ADR-324. Two things about how a `[[client]]` entry written through the web UI, the API or a settings file was stored:
+- A device saved with no group got `["default"]`, which overrides its network's group. ADR-050 and the user docs say that naming a device keeps that group.
+- A network with bits set past its prefix (`192.168.1.5/24`) was taken as the whole network, with nothing said.
+
+**Decision:**
+1. **No group is stored as none,** by `PUT /api/v1/clients/{name}`, the settings file import, the CSV import (ADR-324, unchanged) and the web editors. The name dialog ticks nothing for a device being named; its "Add to group…" starts with the group that applies today, so that it adds. `["default"]`, asked for, is stored and means `default`. A settings file without `groups` and a stored entry with `["default"]` are no longer `unchanged` but `conflict`.
+2. **Stored entries are not rewritten.** A `["default"]` stored by an earlier release can't be told from a choice, so it stays until someone saves the device with no group. The user docs say so and how.
+3. **A change replaces the device,** as before: `PUT` without `groups` removes the groups it had. The OpenAPI document says so.
+4. **A new write names the network it means.** A key with bits set past its prefix is refused (`422`; `refused` in an import), naming the network and the one address. An IPv4 network in IPv6 form, which matches no query, is refused too, as the CSV refuses it.
+5. **The other writes compare addresses as the CSV import already does** (ADR-324). A refusal names the other device only in the fuller hint (ADR-191).
+6. **What exists loads.** A config file, a Git commit or stored state with an entry that a new write would not take loads and is identified as before, with a warning in the log. No validation that a start-up runs became stricter.
+
+**Alternatives:**
+- **Turn stored `["default"]` into no group at upgrade:** not taken; it would move devices that someone put in `default` on purpose, and can change what they are filtered by.
+- **Mask host bits on a write instead of refusing it:** not taken; `192.168.1.5/24` may mean the one host.
+- **Make the validator refuse them:** a node whose files or database hold one would not start after an upgrade, or would set aside everything made in the UI.
+- **Keep `default` for API callers, and have only the UI send none:** two meanings for an empty list.
+
+**Consequences:**
+- A device saved with no group moves to its network's group on that save. Where that group filters less or more than `default`, what the device is answered changes. A script that relied on `default` sends it.
+- A token restricted to a group must name that group, as before; a device with no group of its own is not one it can change.
+- A stored device with an entry that a new write would not take can't be saved again until the entry is fixed; it can be deleted, and it identifies as before until then.
+- While a cluster runs two releases, an earlier primary still stores `["default"]` (a primary plans every change), and the name dialog served by an earlier node still sends it.
+- Not changed: how queries are identified, `[[group]] networks`, and the other network lists.
+
+REQ: FLT-005, FLT-006, API-010, API-014, API-018.
