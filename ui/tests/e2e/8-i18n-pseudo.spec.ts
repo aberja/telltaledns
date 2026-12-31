@@ -600,6 +600,10 @@ test('api_012 pseudo locale leaves no literal text: drills and a machine', async
   expect(await leftovers(page), 'running drills, the list and a report').toEqual([]);
   await page.unroute('**/api/v1/cluster');
   await page.route('**/api/v1/cluster', (r) => r.fulfill({ json: { ...CLUSTER, enabled: false, host: HOST } }));
+  // A change of the hash alone keeps the Cluster page, which reads the new answer only at its next poll: up to 5 s, which
+  // is also how long this suite waits without CI. A new document reads it at once. What this one stored is checked first.
+  await clean(page, sent);
+  await page.goto('about:blank');
   await open(page, '/cluster', '[data-testid="host-card"]');
   expect(await leftovers(page), "a node's machine").toEqual([]);
   await clean(page, sent);
