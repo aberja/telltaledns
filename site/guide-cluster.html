@@ -116,6 +116,7 @@ telltale cluster set-failover auto</code></pre>
       </ul>
     </div>
   </div>
+  <p class="muted"><b>Blocklists after a failover.</b> A replica has the compiled filter, not the lists. The new primary keeps that filter until it has a current copy of every list in it, which normally takes as long as the downloads. If a list's source doesn't answer, blocking stays as it was and other list changes wait; health names the list. Disable or remove it to go on without it. <a href="https://github.com/paimonsoror/telltaledns/blob/main/docs/running/cluster.md#lists-after-a-failover">Lists after a failover</a>.</p>
   <p class="muted">If the cluster's configuration comes from Git, a node that isn't Git-managed can only take over as an emergency primary: see <a href="guide-settings.html#style-git-cluster">Git, for the whole cluster</a>.</p>
 </section>
 

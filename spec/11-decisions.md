@@ -7664,3 +7664,33 @@ Every other record counts as before. So a signature of a set that is bogus, inde
 **Verification:** unit `dns_011_a_spare_signature_is_left_out_only_beside_a_proven_record_set`; offline (`tests/dnssec_multisig.rs`, NSEC and NSEC3, forwarded and `recursive://`): `dns_011_multisig_answers_are_secure`, `dns_011_multisig_one_verified_signature_is_enough`, `dns_011_multisig_unproven_sets_stay_bogus`, `dns_011_multisig_a_signature_of_no_record_set_gets_no_ad`; `dns_011_offline_wildcard_answer_with_a_second_signature_is_secure`.
 
 REQ: DNS-011, NFR-004.
+
+## ADR-335 — A node that takes over as primary keeps the filter it took over until it has a current copy of every list in it (Proposed)
+
+**Context:** CLU-003, CLU-004, CLU-005, FLT-004; ADR-047, ADR-051. A replica holds the primary's compiled snapshot and none of its list sources; only the primary downloads lists. A node that becomes primary therefore compiles from the copies it has itself: none yet, or the ones it downloaded when it was last primary. The first compile after a takeover used whichever lists had a copy, and its snapshot replaced the inherited one on every node, so what was blocked could differ from before the takeover until every source had answered.
+
+**Decision:**
+1. While the newest snapshot on a primary's disk is the one it took over (the inherited one), it compiles only when every list of that snapshot that the configuration still enables has a *current copy*: a stored source with the content the snapshot was compiled from (`source_hash`), or one the node has confirmed with the list's source since it took over (a download, a 304, a file read, the configured inline rules). Until then it keeps serving, and publishing, the inherited snapshot.
+2. "Since it took over" compares no clocks: `<data_dir>/cluster/takeover.json` records, when the node first runs as primary after a version applied as a replica, that version `(epoch, seq)`, the snapshot version on disk, and when each of that snapshot's lists had last been confirmed (`last_success` of the stored copy). A list was confirmed since the takeover when its stored copy says another time than the recorded one. The record survives a restart; another applied version is another takeover.
+3. While it waits, the fetcher is asked once to refresh every awaited list now, whatever its schedule says; after that the schedule and the retry ladder go on as ever.
+4. There is no time limit. Disabling or removing a list ends the wait for it (a list whose address changes is waited for until the new address answers). Lists added since the snapshot are never waited for.
+5. The wait is logged, and is the health reason `filter_waiting_for_lists` (degraded) with the lists' names. `telltale lists compile` refuses while it lasts.
+6. A node that never applied a version as a replica (a standalone node, a first primary) is not affected, and neither are replicas, emergency primaries (they compile nothing) and resolver pods.
+
+**Consequences:**
+- While one list can't be fetched, no other list, blocked-service or list-configuration change reaches the filter of a cluster that has just failed over. Disabling or removing a list that isn't waited for takes effect when the wait ends, too. What doesn't need a compile still applies at once: quick rules, local records, devices, and which of the compiled lists a group uses. The operator's way out is to disable or remove the list, or to point it at an address that answers.
+- A healthy failover waits only for the downloads (or the 304s).
+- A download held for shrinking (ADR-147) is not a current copy: it waits for the next refresh, or **Refresh now**.
+- A promoted node running an older version does not wait; upgrade every node that can be promoted.
+- A shadow list is waited for like any other.
+- No new setting, API field or metric; one health reason code.
+
+**Alternatives considered:**
+- *Give up after a time limit:* the same change in what is blocked, later.
+- *Send the list sources to replicas with the snapshot:* every eligible node could then compile at once. Much larger (replication, disk and memory on small replicas); a later decision, and compatible with this one.
+- *Carry a missing list's names over from the inherited snapshot:* regexes, modifier rules and `$badfilter` can't all be recovered from the compiled form.
+- *Count a confirmation dated after the snapshot's `created`, or after the takeover:* the first compares the old primary's clock with this node's; both count old copies as confirmed on a board whose clock is behind when it takes over (no battery clock, before NTP).
+
+**Verification:** unit `takeover.rs` (`clu_005_only_a_primary_that_followed_another_waits`, `flt_004_a_current_copy_is_the_inherited_content_or_one_confirmed_since`, `flt_004_disabling_removing_and_adding_lists`, `clu_005_the_takeover_survives_a_restart_and_ends_with_an_own_snapshot`), `lists.rs` `clu_005_the_compile_waits_and_then_compiles`, `health.rs` `clu_005_a_filter_that_waits_for_lists_is_degraded_and_names_them`, `fetch` `flt_004_a_list_asked_for_is_refreshed_once_ahead_of_its_schedule`; end to end `deploy/cluster/promotion-lists-e2e.sh` (a source down at the takeover; a node promoted again with old copies, with a source down and with all answering).
+
+REQ: CLU-003, CLU-004, CLU-005, FLT-004, OBS-015.

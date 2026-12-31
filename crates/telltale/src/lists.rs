@@ -4,6 +4,7 @@
 //! REQ: FLT-003, FLT-004. Both run only where lists are compiled: role `all` or `controller`.
 //! Failures here are logged and never affect DNS (AGENTS.md rule 5).
 
+use std::collections::HashSet;
 use std::future::Future;
 use std::io::Write;
 use std::net::{IpAddr, SocketAddr};
@@ -97,6 +98,9 @@ pub(crate) struct ListsShared {
     pub(crate) changed: watch::Sender<u64>,
     /// One check and one refresh per list every 10 s, two at once.
     pub(crate) limits: crate::list_now::Limits,
+    /// REQ: CLU-005 (ADR-335) — the lists the compile waits for after this node took over as
+    /// primary (empty: it waits for none).
+    pub(crate) waiting: Mutex<Vec<String>>,
 }
 
 impl ListsShared {
@@ -107,7 +111,16 @@ impl ListsShared {
             compiled: Mutex::new(None),
             changed,
             limits: crate::list_now::Limits::default(),
+            waiting: Mutex::new(Vec::new()),
         }
+    }
+
+    /// The lists the compile waits for (see [`crate::takeover`]).
+    pub(crate) fn waiting(&self) -> Vec<String> {
+        self.waiting
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
     }
 
     /// The shared state of a fetcher no compiler listens to (tests).
@@ -194,6 +207,8 @@ impl Lists {
         let (compile_tx, compile_rx) = watch::channel(Arc::new(compile_specs(&expanded)));
         let shared = Arc::new(ListsShared::new(Arc::clone(&fetcher), changed_tx.clone()));
         let settings = CompileSettings::from_config(cfg);
+        // REQ: CLU-005 (ADR-335) — recorded before the fetcher can confirm any list.
+        crate::takeover::note(&settings.data_dir);
         let tasks = vec![
             tokio::spawn(Arc::clone(&fetcher).run(specs_rx, changed_tx)),
             tokio::spawn(compile_loop(
@@ -257,6 +272,7 @@ impl Lists {
 /// Where and how snapshots are compiled.
 #[derive(Debug, Clone)]
 struct CompileSettings {
+    data_dir: PathBuf,
     snapshots: PathBuf,
     /// Threads when nothing is filtering yet: blocking should start as soon as possible.
     threads: usize,
@@ -277,10 +293,14 @@ const MAX_REGEX_LOGGED: usize = 20;
 const KEEP_SNAPSHOTS: usize = 3;
 /// Changes arriving together (several lists updated in one refresh) compile once.
 const DEBOUNCE: Duration = Duration::from_secs(2);
+/// How often a compile that waits for lists looks again: a source that confirms a stored copy
+/// (304, or the same content) changes nothing the fetcher signals.
+const WAITING_RECHECK: Duration = Duration::from_secs(2);
 
 impl CompileSettings {
     fn from_config(cfg: &Config) -> Self {
         Self {
+            data_dir: PathBuf::from(cfg.node.data_dir.as_str()),
             snapshots: Path::new(cfg.node.data_dir.as_str()).join("snapshots"),
             threads: compile_threads(cfg.filter.compile_threads),
             live_threads: live_compile_threads(cfg.filter.compile_threads),
@@ -311,7 +331,7 @@ fn live_compile_threads(configured: u8) -> usize {
 }
 
 /// Snapshot versions on disk with a manifest, ascending.
-fn snapshot_versions(dir: &Path) -> Vec<(u64, PathBuf)> {
+pub(crate) fn snapshot_versions(dir: &Path) -> Vec<(u64, PathBuf)> {
     let mut out: Vec<(u64, PathBuf)> = std::fs::read_dir(dir)
         .into_iter()
         .flatten()
@@ -325,7 +345,7 @@ fn snapshot_versions(dir: &Path) -> Vec<(u64, PathBuf)> {
     out
 }
 
-fn read_manifest(dir: &Path) -> Option<Manifest> {
+pub(crate) fn read_manifest(dir: &Path) -> Option<Manifest> {
     serde_json::from_slice(&std::fs::read(dir.join(MANIFEST)).ok()?).ok()
 }
 
@@ -349,6 +369,48 @@ fn up_to_date(manifest: &Manifest, inputs: &[(CompileSpec, String, u64)]) -> boo
                 && m.kind == s.options.kind
                 && m.match_mode == s.options.match_mode
         })
+}
+
+/// REQ: CLU-005, FLT-004 (ADR-335) — the lists a compile of `specs` waits for on a node that took
+/// over as primary (see [`crate::takeover`]).
+fn awaited(store: &Store, settings: &CompileSettings, specs: &[CompileSpec]) -> Vec<String> {
+    let enabled = specs.iter().map(|s| s.name.as_str()).collect();
+    crate::takeover::awaited(&settings.data_dir, store, &enabled)
+}
+
+/// REQ: CLU-005, FLT-004 (ADR-335) — publishes what the compile waits for (the health reason reads
+/// it), logs when that changes, and has the fetcher ask at once for each list newly awaited (a
+/// copy confirmed hours ago may not be due for a day). True while it waits.
+fn note_waiting(shared: &ListsShared, asked: &mut HashSet<String>, lists: Vec<String>) -> bool {
+    let before = std::mem::replace(
+        &mut *shared
+            .waiting
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner),
+        lists.clone(),
+    );
+    if lists.is_empty() {
+        if !before.is_empty() {
+            info!("no list is awaited any more: this primary compiles its own filter");
+        }
+        asked.clear();
+        return false;
+    }
+    if before != lists {
+        warn!(
+            lists = %crate::takeover::names(&lists),
+            count = lists.len(),
+            "this node took over as primary and keeps the filter it took over until it has a current copy of every list in it: list and filter changes wait (disable or remove a list to go without it)"
+        );
+    }
+    let new: Vec<String> = lists
+        .into_iter()
+        .filter(|l| asked.insert(l.clone()))
+        .collect();
+    if !new.is_empty() {
+        shared.fetcher.refresh_soon(&new);
+    }
+    true
 }
 
 /// What gets a compile's matcher before its snapshot is finished, with the snapshot's directory.
@@ -653,17 +715,8 @@ impl Publisher {
     }
 }
 
-/// Recompiles whenever stored list content or the list configuration changes, and publishes
-/// every new snapshot to the pipeline.
-async fn compile_loop(
-    shared: Arc<ListsShared>,
-    settings: CompileSettings,
-    mut specs: watch::Receiver<Arc<Vec<CompileSpec>>>,
-    mut changed: watch::Receiver<u64>,
-    publisher: Publisher,
-) {
-    let store = shared.fetcher.store().clone();
-    // Serve the newest snapshot on disk right away (cold start, CLU-004), before any compile.
+/// Serves the newest snapshot on disk right away (cold start, CLU-004), before any compile.
+fn serve_newest(shared: &ListsShared, settings: &CompileSettings, publisher: &Publisher) {
     if let Some((_, dir)) = snapshot_versions(&settings.snapshots).last()
         && let Some(manifest) = read_manifest(dir)
     {
@@ -676,9 +729,53 @@ async fn compile_loop(
             seconds: 0.0,
         });
     }
+}
+
+/// REQ: CLU-005, FLT-004 (ADR-335) — what to compile, once no list is awaited (see
+/// [`crate::takeover`]; at once on any node that didn't take over). `None`: the lists stopped.
+async fn lists_here(
+    shared: &ListsShared,
+    settings: &CompileSettings,
+    specs: &mut watch::Receiver<Arc<Vec<CompileSpec>>>,
+    changed: &mut watch::Receiver<u64>,
+    asked: &mut HashSet<String>,
+) -> Option<Arc<Vec<CompileSpec>>> {
     loop {
         let current = Arc::clone(&specs.borrow_and_update());
         changed.borrow_and_update();
+        let waiting = awaited(shared.fetcher.store(), settings, &current);
+        if !note_waiting(shared, asked, waiting) {
+            return Some(current);
+        }
+        tokio::select! {
+            r = changed.changed() => r.ok()?,
+            r = specs.changed() => r.ok()?,
+            () = tokio::time::sleep(WAITING_RECHECK) => continue,
+        }
+        tokio::time::sleep(DEBOUNCE).await;
+    }
+}
+
+/// Recompiles whenever stored list content or the list configuration changes, and publishes
+/// every new snapshot to the pipeline.
+async fn compile_loop(
+    shared: Arc<ListsShared>,
+    settings: CompileSettings,
+    mut specs: watch::Receiver<Arc<Vec<CompileSpec>>>,
+    mut changed: watch::Receiver<u64>,
+    publisher: Publisher,
+) {
+    let store = shared.fetcher.store().clone();
+    serve_newest(&shared, &settings, &publisher);
+    let mut asked = HashSet::new();
+    loop {
+        // REQ: CLU-005, CLU-004 (ADR-335) — after a takeover the inherited snapshot keeps
+        // serving, and being published, until every list in it is here.
+        let Some(current) =
+            lists_here(&shared, &settings, &mut specs, &mut changed, &mut asked).await
+        else {
+            return;
+        };
         let (store2, mut settings2) = (store.clone(), settings.clone());
         // REQ: FLT-004 — a snapshot is (being) served: compile gently, off the query cores.
         if publisher.generation.load(Ordering::SeqCst) > 0 {
@@ -785,6 +882,18 @@ pub(crate) fn compile_now(
     }
     let io = |e: std::io::Error| e.to_string();
     let specs = compile_specs(&telltale_config::services::expand(cfg));
+    // REQ: CLU-005, FLT-004 (ADR-335) — a primary that waits for lists compiles no snapshot by hand
+    // either: a restart would serve and publish it.
+    let running = compile_specs(&telltale_config::services::expand(
+        &crate::replication::effective(cfg),
+    ));
+    let waiting = awaited(&store, &settings, &running);
+    if !waiting.is_empty() {
+        return Err(format!(
+            "this node took over as cluster primary and keeps the filter it took over until it has a current copy of: {}. Run `telltale lists fetch` once their sources answer, or disable or remove them",
+            crate::takeover::names(&waiting)
+        ));
+    }
     let missing: Vec<&str> = specs
         .iter()
         .filter(|s| store.load_meta(&s.name).content_hash.is_none())
@@ -1101,6 +1210,75 @@ mod tests {
         assert_eq!(serving().0, 3);
         publisher.revert_live();
         assert_eq!(serving(), (2, false, Lookup::Indexed));
+    }
+
+    /// REQ: CLU-005, FLT-004 (ADR-335) — on a node that took over, the compile loop keeps the
+    /// inherited snapshot while a list is missing, says which, and compiles once it is here.
+    #[tokio::test]
+    async fn clu_005_the_compile_waits_and_then_compiles() {
+        use telltale_cluster::node::{self, Role};
+        let tmp = tempfile::tempdir().unwrap();
+        let mut cfg = Config::default();
+        cfg.node.data_dir =
+            telltale_config::SafeString::new(tmp.path().to_string_lossy()).expect("a temp path");
+        // A cluster node that applied a version with snapshot 1 and was then promoted.
+        let mut id =
+            node::Identity::init(tmp.path(), "t", vec!["https://127.0.0.1:1".into()], "a").unwrap();
+        id.save_role(Role::Primary, 2).unwrap();
+        std::fs::write(
+            node::dir_of(tmp.path()).join("applied.json"),
+            serde_json::to_vec(&telltale_cluster::sync::ClusterManifest::default()).unwrap(),
+        )
+        .unwrap();
+        let text = "||ads.example^\n";
+        compile(
+            vec![ListInput {
+                name: "ads".into(),
+                options: ListOptions::default(),
+                data: ListData::Bytes(text.as_bytes().to_vec()),
+                source_hash: telltale_filter::fetch::content_hash(text.as_bytes()),
+                size: text.len() as u64,
+            }],
+            &tmp.path().join("snapshots/1"),
+            &CompileOptions {
+                version: 1,
+                ..CompileOptions::default()
+            },
+        )
+        .unwrap();
+        let fetcher = build_fetcher(&cfg).unwrap();
+        let store = fetcher.store().clone();
+        let settings = CompileSettings::from_config(&cfg);
+        let specs = vec![CompileSpec {
+            name: "ads".into(),
+            options: ListOptions::default(),
+        }];
+        let shared = ListsShared::detached(fetcher);
+        let mut asked = HashSet::new();
+        assert!(note_waiting(
+            &shared,
+            &mut asked,
+            awaited(&store, &settings, &specs)
+        ));
+        assert_eq!(shared.waiting(), ["ads"]);
+        // The source gives other content, confirmed now: the wait is over, and it compiles.
+        store.save_source("ads", b"||new.example^\n").unwrap();
+        let meta = telltale_filter::fetch::ListMeta {
+            content_hash: Some(telltale_filter::fetch::content_hash(b"||new.example^\n")),
+            last_success: Some(u64::MAX),
+            ..Default::default()
+        };
+        store.save_meta("ads", &meta).unwrap();
+        assert!(!note_waiting(
+            &shared,
+            &mut asked,
+            awaited(&store, &settings, &specs)
+        ));
+        assert_eq!(shared.waiting(), Vec::<String>::new());
+        let (report, _) = compile_if_changed(&store, &settings, &specs, false, None)
+            .unwrap()
+            .expect("new content compiles");
+        assert_eq!(report.manifest.version, 2);
     }
 
     #[test]

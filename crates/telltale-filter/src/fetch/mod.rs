@@ -9,7 +9,7 @@ mod http;
 mod proxy;
 mod store;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -228,6 +228,9 @@ pub struct Fetcher {
     /// parser can have changed since.
     refused: Mutex<HashMap<String, (String, Hold)>>,
     refresh_now: Notify,
+    /// REQ: FLT-004, CLU-005 (ADR-335) — lists to refresh now whatever their schedule says, until
+    /// their refresh starts ([`Fetcher::refresh_soon`]).
+    asked: Mutex<HashSet<String>>,
     /// REQ: FLT-004 (ADR-206) — a list's next refresh moved earlier (a recheck after a press):
     /// `run` works out when to wake again.
     rescheduled: Notify,
@@ -262,6 +265,7 @@ impl Fetcher {
             metas: Mutex::new(HashMap::new()),
             refused: Mutex::new(HashMap::new()),
             refresh_now: Notify::new(),
+            asked: Mutex::new(HashSet::new()),
             rescheduled: Notify::new(),
             flights: Mutex::new(HashMap::new()),
         }
@@ -288,6 +292,20 @@ impl Fetcher {
     /// refreshed now with [`Fetcher::refresh_now`] (Refresh now, ADR-206).
     pub fn request_refresh(&self) {
         self.refresh_now.notify_one();
+    }
+
+    /// REQ: FLT-004, CLU-005 (ADR-335) — has `run` refresh `names` now, whatever their schedule
+    /// says: the schedule's own refresh (retries, and recorded as any other), only earlier. One
+    /// that is refreshing already isn't asked again.
+    pub fn refresh_soon(&self, names: &[String]) {
+        {
+            let flights = self.flights.lock().unwrap_or_else(PoisonError::into_inner);
+            self.asked
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .extend(names.iter().filter(|n| !flights.contains_key(*n)).cloned());
+        }
+        self.rescheduled.notify_one();
     }
 
     fn meta(&self, name: &str) -> ListMeta {
@@ -538,6 +556,10 @@ impl Fetcher {
     /// Fetches one list and records the result (the body of [`Fetcher::refresh_one`] and
     /// [`Fetcher::refresh_now`]).
     async fn fetch_and_record(&self, spec: &ListSpec, trigger: Trigger) -> Outcome {
+        self.asked
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&spec.name);
         let key = spec.source.key();
         let mut meta = self.meta(&spec.name);
         let before = meta.clone();
@@ -753,9 +775,17 @@ impl Fetcher {
                 continue;
             }
             let meta = self.meta(&spec.name);
-            let at = self
-                .hold_until(spec, &meta)
-                .unwrap_or_else(|| next_attempt(spec, &meta));
+            let asked = self
+                .asked
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .contains(&spec.name);
+            let at = if asked {
+                0
+            } else {
+                self.hold_until(spec, &meta)
+                    .unwrap_or_else(|| next_attempt(spec, &meta))
+            };
             if at <= now {
                 due.push(spec.clone());
             } else {
@@ -1135,6 +1165,27 @@ mod tests {
         f.store().save_source("off", b"x.com\n").unwrap();
         assert!(!f.prune(&specs));
         assert!(f.store().read_source("off").is_ok());
+    }
+
+    /// REQ: FLT-004, CLU-005 (ADR-335) — a list asked for is due whatever its schedule says, and
+    /// once: its refresh clears the request.
+    #[tokio::test]
+    async fn flt_004_a_list_asked_for_is_refreshed_once_ahead_of_its_schedule() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("l.txt");
+        std::fs::write(&file, "||a.example^\n").unwrap();
+        let f = Fetcher::new(
+            Store::open(tmp.path()).unwrap(),
+            Client::new(Arc::new(SystemResolver), &[]).unwrap(),
+            FetchSettings::from_config(&Config::default()),
+        );
+        let specs = [spec(ListSource::Path(file))];
+        assert_eq!(f.refresh_one(&specs[0]).await, Outcome::Updated);
+        assert_eq!(f.due(&specs, unix_now()).0, [], "not for a day");
+        f.refresh_soon(&["l".into()]);
+        assert_eq!(f.due(&specs, unix_now()).0.len(), 1);
+        assert_eq!(f.refresh_one(&specs[0]).await, Outcome::Unchanged);
+        assert_eq!(f.due(&specs, unix_now()).0, []);
     }
 
     #[test]

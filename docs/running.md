@@ -386,6 +386,9 @@ Moved to [Encrypted DNS, upstreams and DNSSEC](running/encrypted-dns-and-upstrea
 ## Clusters
 Moved to [Running a cluster](running/cluster.md#clusters).
 
+#### Lists after a failover
+Moved to [Running a cluster](running/cluster.md#lists-after-a-failover).
+
 ### Compare nodes
 Moved to [Running a cluster](running/cluster.md#compare-nodes).
 <!-- stubs:end Clusters -->

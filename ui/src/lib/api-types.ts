@@ -7414,7 +7414,8 @@ export interface components {
              *     where a site is required: the node uses its `[cluster] site`), `query_log_failing` (a node's
              *     query log can't be written: degraded, never severe), `cluster_proxy_not_shared` (the
              *     primary keeps its own `[outbound]` with `keep_cluster_proxy = false` and publishes none:
-             *     degraded).
+             *     degraded), `filter_waiting_for_lists` (a node that took over as primary keeps the filter it
+             *     took over until it has a current copy of every list in it: degraded).
              * @example upstream_down
              */
             code: string;

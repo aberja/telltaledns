@@ -4233,6 +4233,10 @@ impl Backend for ApiBackend {
             crate::site_scope::site_env(),
             &self.src.config.load(),
         ));
+        // REQ: CLU-005, FLT-004 (ADR-335) — a new primary that waits for lists before it compiles.
+        if let Some(l) = self.src.lists.load().as_ref() {
+            reasons.extend(crate::health::waiting_reasons(&l.waiting()));
+        }
         // REQ: CLU-005 (ADR-317) — a primary that publishes no `[outbound]` by its own setting.
         let running = self.src.config.load();
         reasons.extend(crate::health::proxy_reasons(

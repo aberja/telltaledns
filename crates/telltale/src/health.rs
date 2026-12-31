@@ -207,6 +207,30 @@ fn probe_reasons(l: &Local<'_>, out: &mut Vec<HealthReason>) {
     }
 }
 
+/// REQ: CLU-005, FLT-004, OBS-015 (ADR-335) — `filter_waiting_for_lists`: this node took over as
+/// primary and keeps the filter it took over until it has a current copy of every list in it
+/// (`lists`: the ones it waits for).
+pub(crate) fn waiting_reasons(lists: &[String]) -> Vec<HealthReason> {
+    if lists.is_empty() {
+        return Vec::new();
+    }
+    let named = crate::takeover::names(lists);
+    vec![with(
+        reason(
+            DEGRADED,
+            "filter_waiting_for_lists",
+            format!(
+                "the filter is still the one this node took over as primary: it has no current copy of {named}, so list and filter changes wait (disable or remove a list to go without it)"
+            ),
+            "#/lists",
+        ),
+        [
+            ("lists", named.into()),
+            ("total", CodedParam::from(lists.len() as u64)),
+        ],
+    )]
+}
+
 /// REQ: CLU-005, OBS-015 (ADR-317) — `cluster_proxy_not_shared`: this node is the primary and its
 /// `[outbound]` says `node_only` with `keep_cluster_proxy = false`, so it publishes none. The
 /// caller gives `primary` only where there was a cluster proxy to leave out.
@@ -938,6 +962,21 @@ mod tests {
         assert_eq!(h.level, "degraded");
     }
 
+    // REQ: CLU-005, OBS-015 (ADR-335) — nothing while no list is awaited; then degraded, naming
+    // the lists, and how to go without one.
+    #[test]
+    fn clu_005_a_filter_that_waits_for_lists_is_degraded_and_names_them() {
+        assert_eq!(waiting_reasons(&[]), vec![]);
+        let r = waiting_reasons(&["ads".into(), "malware".into()]);
+        assert_eq!(
+            codes(&summarize(r.clone(), vec![], String::new())),
+            vec![("degraded", "filter_waiting_for_lists")]
+        );
+        assert!(r[0].summary.contains("ads, malware"), "{}", r[0].summary);
+        assert!(r[0].summary.contains("disable or remove a list"));
+        assert_eq!(r[0].link.as_deref(), Some("#/lists"));
+    }
+
     // REQ: CLU-005, OBS-015 (ADR-317) — `cluster_proxy_not_shared` only on a primary whose
     // node-only `[outbound]` says `keep_cluster_proxy = false`.
     #[test]
@@ -1079,6 +1118,7 @@ mod tests {
             ..Default::default()
         };
         all.extend(proxy_reasons(true, &dropped));
+        all.extend(waiting_reasons(&["ads".into(), "malware".into()]));
         all
     }
 
@@ -1179,6 +1219,10 @@ mod tests {
                 vec![("required", "false".into()), ("site", "k8s".into())],
             ),
             ("cluster_proxy_not_shared", vec![]),
+            (
+                "filter_waiting_for_lists",
+                vec![("lists", "ads, malware".into()), ("total", 2_u64.into())],
+            ),
         ];
         for (code, params) in want {
             let got = all.iter().find(|r| r.code == code).unwrap();
@@ -1270,7 +1314,7 @@ mod tests {
         let mut codes: Vec<&str> = all.iter().map(|r| r.code.as_str()).collect();
         codes.sort_unstable();
         codes.dedup();
-        assert_eq!(codes.len(), 26, "every code of OBS-015: {codes:?}");
+        assert_eq!(codes.len(), 27, "every code of OBS-015: {codes:?}");
         for code in codes {
             let row = docs
                 .lines()

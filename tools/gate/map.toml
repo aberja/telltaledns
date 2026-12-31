@@ -108,6 +108,7 @@ oidc = []
 helm = ["helm-lint", "helm-render-tests", "helm-alerts", "slo-rules", "ci-only"]
 native = [
   "binary", "e2e-doh", "e2e-watchdog", "e2e-systemd-guided", "e2e-systemd-units", "e2e-cluster", "e2e-cluster-router-macs",
+  "e2e-cluster-promotion-lists",
   "e2e-cluster-failover", "e2e-cluster-gitops-failover", "e2e-cluster-remove", "e2e-cluster-rotate", "e2e-cluster-rollout",
   "e2e-cluster-git", "feature-wedge", "ci-only",
 ]
@@ -473,6 +474,13 @@ full = true
 est = "about 7 min; timing-sensitive: one job on its machine"
 why = "a primary and a replica as real processes: replication, failover, cold start, maintenance (CI job native)"
 
+[step.e2e-cluster-promotion-lists]
+tier = "T4"
+cmd = "bash deploy/cluster/promotion-lists-e2e.sh target/bench-fast/telltale"
+requires = ["binary"]
+full = true
+why = "a new primary keeps the filter it took over until it has its lists (CI job native)"
+
 [step.e2e-cluster-router-macs]
 tier = "T4"
 cmd = "bash deploy/cluster/router-macs-e2e.sh target/bench-fast/telltale"
@@ -617,7 +625,7 @@ a = ["fuzz-targeted"]
 
 [crate.telltale-cluster]
 why = "replication, election, the cluster wire"
-r = ["election-sim", "e2e-cluster", "e2e-cluster-failover"]
+r = ["election-sim", "e2e-cluster", "e2e-cluster-failover", "e2e-cluster-promotion-lists"]
 a = ["e2e-cluster-router-macs", "e2e-cluster-gitops-failover", "e2e-cluster-remove", "e2e-cluster-rotate", "e2e-cluster-rollout", "e2e-cluster-git", "fuzz-targeted"]
 ci = ["deploy/cluster/upgrade-e2e.sh (rolling upgrade against the published edge build: needs the internet; run it for a change to the wire or a shared config section)"]
 
@@ -855,7 +863,7 @@ why = "the Helm chart"
 [[rule]]
 id = "deploy-cluster"
 globs = ["deploy/cluster/**"]
-r = ["e2e-cluster", "e2e-cluster-failover"]
+r = ["e2e-cluster", "e2e-cluster-failover", "e2e-cluster-promotion-lists"]
 a = ["e2e-cluster-router-macs", "e2e-cluster-gitops-failover", "e2e-cluster-remove", "e2e-cluster-rotate", "e2e-cluster-rollout", "e2e-cluster-git"]
 ci = ["deploy/cluster/upgrade-e2e.sh (needs the published edge build and the internet)"]
 why = "the cluster end-to-end scripts (timing-sensitive: one job on its machine)"

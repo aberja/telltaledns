@@ -76,6 +76,7 @@ mod support;
 mod support_cli;
 mod support_log;
 mod tail;
+mod takeover;
 mod technitium;
 #[cfg(test)]
 mod test_log;

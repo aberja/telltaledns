@@ -210,7 +210,8 @@ what was added in its UI or API. Each node keeps its own `[node]`, `[[listen]]`,
   - Config *files* are different: edit the primary's file. The shared sections of a
     replica's own file are ignored once it has synced.
 - **Replicas don't download lists.** The primary compiles them, and replicas fetch only the
-  parts that changed.
+  parts that changed. A node that takes over as primary downloads them then
+  ([lists after a failover](#lists-after-a-failover)).
 - **A replica keeps serving what it last received** if the primary is down, including after a
   restart (it starts answering from `<data_dir>/cluster/applied.json` in milliseconds).
 - **Every version is signed** by the cluster's key; a replica rejects anything else.
@@ -342,6 +343,32 @@ what was added in its UI or API. Each node keeps its own `[node]`, `[[listen]]`,
 - **Changes the old primary made in the meantime aren't applied anywhere.** They're listed under
   **Conflicts** on that node's Cluster page, with the settings they touched, so you can make them
   again on the current primary.
+
+#### Lists after a failover
+
+A replica has the compiled filter, not the lists it was compiled from. So a node that becomes
+primary (promoted by hand, elected, or taking a failover drill's handover) keeps the filter it
+took over, on every node, until it has a current copy of every list in that filter:
+
+- **A current copy** is the same content the filter was compiled from, or content this node has
+  confirmed with the list's source since it became primary. It asks for them at once, so with
+  every source answering this takes as long as the downloads do.
+- **While a source doesn't answer,** the new primary goes on serving the filter it took over, and
+  retries as for any failed list. A copy it downloaded the last time it was primary is not used
+  in its place. There is no time limit.
+- **What waits:** every change that needs a compile. A new or changed list, a newly blocked
+  service, other lists' updates, and disabling or removing a list that isn't waited for don't
+  reach the filter yet. Quick rules, local records, devices, and which of the compiled lists a
+  group uses apply at once.
+- **What you see,** on the new primary: the health reason `filter_waiting_for_lists`
+  (degraded), naming the lists; a log line; and on the Lists page, each list's download error.
+  `telltale lists compile` refuses meanwhile.
+- **How to get out:** make the source answer (or **Refresh now**, once it does; that also takes a
+  download held for shrinking), change the list's address to one that answers, or disable or
+  remove the list. Disabling or removing the last list that is waited for compiles the filter
+  without it.
+
+The wait is by a node running this version: upgrade every node that can become primary.
 
 **Removing a node.** A node that is gone for good stays in the member list as a down node on the
 primary and, under automatic failover, on the other voters (any other replica forgets it within
