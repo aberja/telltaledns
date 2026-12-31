@@ -7709,7 +7709,7 @@ fn managed_impact(src: &Sources, kind: ManagedKind, name: &str, setting: bool) -
             "This node's config file [[listen]] settings (or all interfaces by default) apply again right away.".into()
         }
         (ManagedKind::OutboundProxy, true) => {
-            "Applies right away, with no restart, to update checks, URL blocklist downloads and sinks with use_proxy, on the nodes that share it: a node whose configuration file says node_only = true under [outbound] keeps its own. In a cluster only the primary downloads blocklists. DNS answers aren't affected.".into()
+            "Applies right away, with no restart, to update checks, URL blocklist downloads, and sinks and sign-in providers with use_proxy, on the nodes that share it: a node whose configuration file says node_only = true under [outbound] keeps its own. In a cluster only the primary downloads blocklists. telltale self-update takes only the proxy of the configuration file. DNS answers aren't affected.".into()
         }
         (ManagedKind::OutboundProxy, false) => {
             "The config file's [outbound] proxy (or direct connections by default) applies again right away.".into()

@@ -2459,6 +2459,7 @@
     ["Cache","缓存"],
     ["Canary nodes","金丝雀节点"],
     ["Cancel","取消"],
+    ["Carries update checks, URL blocklist downloads, and the sinks and sign-in providers with use_proxy, with no restart. A cluster shares it, except nodes with node_only = true. telltale self-update takes only the one in the node's config file. DNS queries connect directly. In files: [outbound] proxy = \"...\".","更新检查、按 URL 下载拦截列表，以及设置了 use_proxy 的输出目标和登录提供方都经过它，无需重启。集群共享此设置，node_only = true 的节点除外。telltale self-update 只使用节点配置文件中的代理。DNS 查询直接连接。在文件中：[outbound] proxy = \"...\"。"],
     ["Chain intact: {entries} entries. Head <mono>{hash}…</mono>","链完整：共 {entries} 条记录。头部 <mono>{hash}…</mono>"],
     ["Change it with <adminnets/> under <authoidc/> in the configuration file, then restart. See <guide>Users and sign-in</guide> in the guide.","请在配置文件的 <authoidc/> 下用 <adminnets/> 修改，然后重启。参见指南中的 <guide>用户与登录</guide>。"],
     ["Change names on my network","修改本地网络名称"],

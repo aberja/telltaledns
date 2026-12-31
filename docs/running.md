@@ -572,6 +572,9 @@ Moved to [Web UI, API and agents](running/web-ui-api-and-agents.md#plans-and-app
 ## Users and sign-in
 Moved to [Users, roles and sign-in](running/users-and-sign-in.md#users-and-sign-in).
 
+### Providers behind a proxy
+Moved to [Users, roles and sign-in](running/users-and-sign-in.md#providers-behind-a-proxy).
+
 ### Audit log
 Moved to [Users, roles and sign-in](running/users-and-sign-in.md#audit-log).
 <!-- stubs:end Users and sign-in -->

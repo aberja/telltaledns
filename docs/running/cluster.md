@@ -279,9 +279,14 @@ what was added in its UI or API. Each node keeps its own `[node]`, `[[listen]]`,
     never held a cluster proxy shares none, so a node without its own gets no proxy. To have the
     cluster stop using a proxy, clear it while a node without the key is primary.
   - In a cluster only the primary downloads blocklists, so a replica's own proxy serves its update
-    check and its sinks with `use_proxy` (and list downloads once it is primary). **Test it** on a
+    check and its sinks and sign-in providers with `use_proxy` (and list downloads once it is
+    primary). **Test it** on a
     list uses the proxy of the node whose UI you're on, while the download runs on the primary with
     the primary's.
+  - `telltale self-update` and the cluster's update service take `proxy` from the node's file
+    only ([behind a proxy](install-and-operate.md#versions-and-updates)): a node that needs a proxy
+    to upgrade has it in its own file, with `node_only = true` so that the running node uses the
+    same one.
   - The keys are for node files. In a Git source `node_only` only leaves that `[outbound]` out of
     what the primary reads from it.
   - **Mixed versions:** upgrade a node before you add either key to its file, and take them out
@@ -785,6 +790,13 @@ back, run `sudo telltale self-update --to <version> --restart` on the node; to m
 edge builds, run `sudo telltale self-update --channel edge --restart`, then
 `sudo sh install.sh --edge --cluster-updates`. Without `--edge`, `install.sh` installs the newest
 **release** and sets the stable channel, so on an edge node always give it `--edge`.
+
+**Behind a proxy.** The update service downloads through `[outbound] proxy` of the node's own
+configuration file, and uses no proxy saved in the web UI or sent by the primary (it reads neither
+the database nor the cluster's settings). On a node that reaches the internet only through a proxy,
+put the key in its file, with `node_only = true`, before you ask the cluster to upgrade it; the
+details, and how the first upgrade goes, are under
+[behind a proxy](install-and-operate.md#versions-and-updates).
 
 **The health check's address.** `install.sh` writes it into the update service's unit
 (`TELLTALE_UPDATE_HEALTH_URL`) from the config's `[api]`: the `listen` address and port, with a
