@@ -807,14 +807,17 @@ test('api_012 the agreement rule gives what it gave before it was made linear', 
   expect(agree(order.english, order.translation).fails.filter((f) => f.rule === 'structural')).toEqual([]);
   expect(agree(verbatim.english, verbatim.translation, verbatim.o).fails.filter((f) => f.rule === 'verbatim')).toEqual([]);
   const noAt = (v: { fails: object[]; reports: object[] }) => JSON.stringify({ fails: v.fails.map((f) => ({ ...f, at: 0 })), reports: v.reports.map((f) => ({ ...f, at: 0 })) });
+  // The rules added since (ADR-333, `strict.ts`) have their own tests: the old findings are compared without them.
+  const since = new Set(['name', 'ipv6', 'angle', 'length']);
+  const then0 = <V extends { fails: { rule: string }[] }>(v: V): V => ({ ...v, fails: v.fails.filter((f) => !since.has(f.rule)) });
   let findings = 0;
   for (const { english, translation, o } of cases) {
     const what = JSON.stringify([english.slice(0, 80), translation.slice(0, 80), o]);
-    const now = agree(english, translation, o);
+    const now = then0(agree(english, translation, o));
     const then = before.agree(english, translation, o);
     expect(JSON.stringify(now), what).toBe(JSON.stringify(then));
     // Without positions: the same findings, only placed nowhere.
-    expect(noAt(agree(english, translation, { ...o, positions: false })), what).toBe(noAt(then));
+    expect(noAt(then0(agree(english, translation, { ...o, positions: false }))), what).toBe(noAt(then));
     expect(added.addedStructural(english, translation), what).toEqual(beforeSafe.addedStructural(english, translation));
     const subset = 'placeholderSubset' in o;
     for (const built of [false, true]) expect(safe.agreesAtRuntime(english, translation, 'ltr', { built, subset, extra: added.extraAgrees }), what).toBe(beforeSafe.agreesAtRuntime(english, translation, 'ltr', { built, subset }));

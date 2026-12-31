@@ -79,8 +79,7 @@ leaves both out.
 **The in-app help** (`docs/help/topics.json`, the tooltip and panel of each "?" button) is translated
 in `docs/help/<tag>.json` (API-012, ADR-333): topic id, then field, then `["English", "translation"]`,
 in the order of `topics.json`. The check (`npm run check:i18n`) holds each non-empty translation to
-the agreement rule with the glossary, to the same domain names and IPv6 addresses, to the same number
-of `<`, and to at most three times its English (or 60 characters more); it reports missing, outdated
+the same agreement rule as the packs, with the glossary; it reports missing, outdated
 and left-over fields and never fails on them. `node scripts/i18n.mjs sync-help <tag>` adds new fields
 and keeps an outdated translation as a third item beside the new English; `carry-help <topic> <field>`
 (maintainers) keeps translations through an edit of the English that doesn't change its meaning.
@@ -254,13 +253,12 @@ two rules for a catalog the build shipped, and does for any other.
    of its English, every structural token (a URL, a path, `[x]`, `=`, `_`, `$`, `|`, a host and port,
    an IP address, a glossary term), every number, and every word `src/locales/verbatim.json` lists
    for it; it adds no address, port, path or setting (also written with fullwidth or ideographic
-   punctuation, `８．８．８．８`); and it has no direction overrides, invisible characters, lone
-   surrogates or words that mix scripts. The added-token lines of the report name no address.
-   An address written in the language's own script shows only as an added-token line (`例子.公司`,
-   for its `.` between two letters of that script; after a bare `https://` it fails), and with an
-   ideographic full stop (`例子。公司`) not at all. Digits of another script (`٨٫٨٫٨٫٨`) and an
-   address with spaces in it (`8 . 8 . 8 . 8`) are not seen either: the language's owner reads the
-   text for these.
+   punctuation, `８．８．８．８`); it has the same domain names and IPv6 addresses as its English and
+   the same number of `<`, and is at most three times as long (or 60 characters longer); and it has no
+   direction overrides, invisible characters, lone surrogates or words that mix scripts. An address
+   written with an ideographic full stop in the language's own script (`例子。公司`), digits of another
+   script (`٨٫٨٫٨٫٨`) and an address with spaces in it (`8 . 8 . 8 . 8`) are not seen: the language's
+   owner reads the text for these.
 3. The job summary's **sensitive** lines (messages `src/locales/notes.json` marks sensitive: the
    pull request carries a back-translation of each) and **swap** lines (a new translation equal to
    another message's old one) are explained.

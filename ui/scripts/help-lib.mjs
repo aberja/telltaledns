@@ -11,7 +11,7 @@ import { gzipSync, constants } from 'node:zlib';
 import { agree } from '../src/lib/i18n/agree.ts';
 import { normalize } from '../src/lib/i18n/ident.ts';
 import { PairFileError, parse } from '../src/lib/i18n/pairs.ts';
-import { lengthFailure, strictFailures } from '../src/lib/i18n/strict.ts';
+import { lengthFailure } from '../src/lib/i18n/strict.ts';
 import { HELP_BUDGET, HELPS_BUDGET } from './help-budgets.mjs';
 
 export const HELP_FIELDS = ['title', 'term', 'summary', 'when', 'example', 'caution'];
@@ -81,7 +81,7 @@ function compare(cat, topics, options) {
       const current = normalize(half) === normalize(topic[field]);
       const english = current ? topic[field] : half;
       const long = lengthFailure(english, translation);
-      const found = long ? [long] : [...agree(english, translation, options).fails, ...strictFailures(english, translation)];
+      const found = long ? [long] : agree(english, translation, options).fails;
       for (const finding of found) fails.push({ id: topic.id, field, english, translation, finding });
       if (!current) outdated.push(`${topic.id}.${field}`);
       else if (!found.length) {

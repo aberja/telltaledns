@@ -1,6 +1,7 @@
-// REQ: API-012 (ADR-333) — what a help translation is held to beside the agreement rule (`agree.ts`):
-// the same domain names and IPv6 addresses as its English, the same count of `<`, and a bounded
-// length. The check script applies it; the browser does not. Pure; its imports name their files
+// REQ: API-012 (ADR-333) — the rules of the agreement rule (`agree.ts`) for the parts of a text it reads apart:
+// a translation has the same domain names and IPv6 addresses as its English and the same count of `<`, and
+// its length is bounded. Part of `agree()`: the check, the build and the check of a test language pack apply
+// it; the runtime's first-use check does not. Pure; its imports name their files
 // (`.ts`), as Node's own type stripping needs. Every pattern runs on a translator's text: a text is
 // cut into runs first and each run is then tested, so any text is read in linear time.
 import { prepare, type Finding } from './safe.ts';
@@ -128,10 +129,14 @@ function ipv6(s: string): Set<string> {
 const angles = (s: string) => s.normalize('NFKC').split('<').length - 1;
 
 /** The findings of the rules above but the length (`lengthFailure`, which the caller runs first).
- * `positions: false`: no finding says where it is in the translation. */
-export function strictFailures(english: string, translation: string, o: { positions?: boolean } = {}): Finding[] {
+ * `positions: false`: no finding says where it is in the translation. `exemptAdded`: the tokens a
+ * maintainer's exemption allows a translation to add; a name or address inside one is allowed too. */
+export function strictFailures(english: string, translation: string, o: { positions?: boolean; exemptAdded?: readonly string[] } = {}): Finding[] {
   const out: Finding[] = [];
+  const exempt = (o.exemptAdded ?? []).join(' ');
+  const allowed = new Set([...namesOf(prepare(exempt)), ...dotted(exempt), ...ipv6(exempt)]);
   const add = (rule: string, token: string, detail: 'missing' | 'added') =>
+    (detail === 'added' && allowed.has(token)) ||
     out.push({ rule, token, at: detail === 'missing' || o.positions === false ? -1 : translation.indexOf(token), detail });
   const { missing, added } = names(english, translation);
   for (const n of missing) add('name', n, 'missing');
