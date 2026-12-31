@@ -2533,6 +2533,7 @@
     ["The cluster is pinned to version {version} (by {by}: {reason})","Кластер закреплён на версии {version} ({by}: {reason})"],
     ["The cluster is pinned: configuration changes wait","Кластер закреплён: изменения конфигурации ждут"],
     ["The data disk is {pct}% full","Диск данных заполнен на {pct}%"],
+    ["The filter is still the one this node took over as primary, so list and filter changes wait until it has a current copy of: {lists}. Make those downloads work (Refresh now takes a list that really is shorter), or disable or remove the lists.","Фильтр всё ещё тот, что этот узел принял, став основным, поэтому изменения списков и фильтрации ждут, пока у него не появится актуальная копия: {lists}. Добейтесь, чтобы эти списки скачивались (кнопка «Обновить сейчас» принимает список, который действительно стал короче), или отключите либо удалите их."],
     ["The history store couldn't be opened","Не удалось открыть хранилище истории"],
     ["The history store couldn't be read","Не удалось прочитать хранилище истории"],
     ["The history store failed {failures} writes in a row","Хранилище истории: ошибок записи подряд — {failures}"],

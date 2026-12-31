@@ -353,22 +353,43 @@ took over, on every node, until it has a current copy of every list in that filt
 - **A current copy** is the same content the filter was compiled from, or content this node has
   confirmed with the list's source since it became primary. It asks for them at once, so with
   every source answering this takes as long as the downloads do.
+- **A download that is much shorter doesn't count yet:** no rules where the filter has some, or,
+  for a list of 1,000 entries or more, a larger share gone than `[filter] max_shrink_percent`.
+  It counts once the source has served the same content again (the next scheduled refresh, or
+  **Refresh now**), as a list that shrank does at any other time. A node that had an older copy
+  of its own may need it served a third time.
 - **While a source doesn't answer,** the new primary goes on serving the filter it took over, and
   retries as for any failed list. A copy it downloaded the last time it was primary is not used
   in its place. There is no time limit.
 - **What waits:** every change that needs a compile. A new or changed list, a newly blocked
   service, other lists' updates, and disabling or removing a list that isn't waited for don't
-  reach the filter yet. Quick rules, local records, devices, and which of the compiled lists a
-  group uses apply at once.
+  reach the filter yet. The answer to such a change (web UI, API, agent plans) carries a warning
+  that says so. Quick rules, local records, devices, and which of the compiled lists and services
+  a group uses apply at once.
 - **What you see,** on the new primary: the health reason `filter_waiting_for_lists`
   (degraded), naming the lists; a log line; and on the Lists page, each list's download error.
   `telltale lists compile` refuses meanwhile.
-- **How to get out:** make the source answer (or **Refresh now**, once it does; that also takes a
-  download held for shrinking), change the list's address to one that answers, or disable or
-  remove the list. Disabling or removing the last list that is waited for compiles the filter
-  without it.
+- **How to get out:** make the source answer, change the list's address to one that answers, or
+  disable or remove the list. For a list that really is shorter now, press **Refresh now** on the
+  Lists page (twice, if the first press only downloads it). Disabling or removing the last list
+  that is waited for compiles the filter without it.
 
-The wait is by a node running this version: upgrade every node that can become primary.
+A node that follows a primary compiles nothing, `telltale lists compile` included.
+
+**Not covered:**
+
+- A node running an older version doesn't wait: upgrade every node that can become primary.
+- A list whose address no longer serves it (moved, or closed by its host) keeps the cluster
+  waiting after a failover until you change the address, or disable or remove the list. Check the
+  Lists page for failing lists before you need a failover.
+- A source that serves the same short content twice is believed. A list under 1,000 entries that
+  lost most, but not all, of its rules is taken at once. An older copy from a mirror, of about
+  the same size, counts as current.
+- A `path` list counts as the new primary's own file reads, and inline rules as configured.
+- Removing a list that is waited for and adding it under another name compiles the filter before
+  the new one has downloaded.
+- A node that was a replica once and is already primary when it is upgraded may report the wait
+  at its first start, until it has confirmed the lists that changed since its last compile.
 
 **Removing a node.** A node that is gone for good stays in the member list as a down node on the
 primary and, under automatic failover, on the other voters (any other replica forgets it within

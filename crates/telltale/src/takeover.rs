@@ -8,6 +8,12 @@
 //! from, or content this node confirmed with the list's source since it took over. There is no
 //! time limit. Disabling or removing a list ends the wait for it.
 //!
+//! A download with no rules, or far fewer than the list had in the inherited snapshot, counts only
+//! once the source has served the same content again, as a list that shrank does anywhere else
+//! (ADR-147): this node may have no copy of its own to compare it with.
+//!
+//! A node that follows a primary compiles nothing at all ([`follows`]).
+//!
 //! Nothing here is on the query path.
 
 use std::collections::{BTreeMap, HashSet};
@@ -16,7 +22,8 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 use telltale_cluster::node::{self, Role};
-use telltale_filter::fetch::Store;
+use telltale_filter::fetch::{ListMeta, Store, shrank_too_much};
+use telltale_filter::parse::{ListOptions, parse_list};
 use tracing::warn;
 
 use crate::lists::{read_manifest, snapshot_versions};
@@ -35,6 +42,60 @@ struct Mark {
     /// the takeover: no clock is compared, so a clock that was wrong or has been set since (a
     /// board without a battery clock) changes nothing.
     confirmed: BTreeMap<String, u64>,
+    /// The content counted for each list that has other content than the snapshot's.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    counted: BTreeMap<String, Sighting>,
+    /// The downloads the fetcher held for shrinking against this node's own copy (ADR-147).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    held: BTreeMap<String, Sighting>,
+}
+
+/// Content seen once: its hash and the list's last confirmation at that moment. A later
+/// confirmation of the same content is the source serving it again.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct Sighting {
+    hash: String,
+    at: Option<u64>,
+    /// Its rules (not counted for a held download, which isn't stored).
+    #[serde(default)]
+    rules: u64,
+}
+
+impl Sighting {
+    fn served_again(&self, meta: &ListMeta) -> bool {
+        meta.content_hash.as_deref() == Some(self.hash.as_str()) && meta.last_success != self.at
+    }
+}
+
+/// Why a list is awaited.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Why {
+    /// No current copy. `ask`: the fetcher may be asked for one now (not while it holds a
+    /// download for shrinking, whose second look waits for the schedule or the operator).
+    Missing { ask: bool },
+    /// What the source serves has `rules` rules where the inherited snapshot has `entries`
+    /// entries: it waits for the source to serve the same content again.
+    Short { rules: u64, entries: u64 },
+}
+
+/// A list a compile waits for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Awaited {
+    pub(crate) name: String,
+    pub(crate) why: Why,
+}
+
+/// REQ: CLU-005, CLU-003 (ADR-335) — whether this node takes its lists from a primary, and so
+/// compiles nothing: a cluster member that has applied a version and isn't the primary. Read from
+/// disk each time, so it holds also when the reload that stops the list tasks failed.
+pub(crate) fn follows(data_dir: &Path) -> bool {
+    node::Identity::load(data_dir)
+        .ok()
+        .flatten()
+        .is_some_and(|id| {
+            id.meta.role != Some(Role::Primary)
+                && crate::replication::last_applied_in(data_dir).is_some()
+        })
 }
 
 /// Records the takeover, if this node is a primary that has applied a version as a replica. Call
@@ -78,9 +139,17 @@ fn mark(data_dir: &Path) -> Option<Mark> {
         applied,
         snapshot: newest.map_or(0, |(v, _)| v),
         confirmed,
+        counted: BTreeMap::new(),
+        held: BTreeMap::new(),
     };
+    save(data_dir, &m);
+    Some(m)
+}
+
+fn save(data_dir: &Path, m: &Mark) {
+    let path = node::dir_of(data_dir).join(MARK);
     let tmp = path.with_extension("tmp");
-    let saved = serde_json::to_vec(&m)
+    let saved = serde_json::to_vec(m)
         .map_err(std::io::Error::other)
         .and_then(|b| std::fs::write(&tmp, b))
         .and_then(|()| std::fs::rename(&tmp, &path));
@@ -90,13 +159,18 @@ fn mark(data_dir: &Path) -> Option<Mark> {
             path.display()
         );
     }
-    Some(m)
 }
 
 /// The lists a compile waits for, in the inherited snapshot's order: empty when it may go ahead.
-/// `enabled` names the lists the configuration compiles now.
-pub(crate) fn awaited(data_dir: &Path, store: &Store, enabled: &HashSet<&str>) -> Vec<String> {
-    let Some(m) = mark(data_dir) else {
+/// `enabled` names the lists the configuration compiles now; `max_shrink_percent` is `[filter]`'s.
+/// Blocking: it may parse a stored list (once per content).
+pub(crate) fn awaited(
+    data_dir: &Path,
+    store: &Store,
+    enabled: &HashSet<&str>,
+    max_shrink_percent: u8,
+) -> Vec<Awaited> {
+    let Some(mut m) = mark(data_dir) else {
         return Vec::new();
     };
     // Once this node has compiled its own snapshot, the newest one is no longer the inherited one.
@@ -109,20 +183,97 @@ pub(crate) fn awaited(data_dir: &Path, store: &Store, enabled: &HashSet<&str>) -
     let Some(manifest) = read_manifest(&dir) else {
         return Vec::new();
     };
-    manifest
-        .lists
-        .into_iter()
-        .filter(|l| enabled.contains(l.name.as_str()))
-        .filter(|l| {
-            let meta = store.load_meta(&l.name);
-            let same = meta.content_hash.as_deref() == Some(l.source_hash.as_str());
-            let confirmed = meta.has_content()
-                && meta.last_success.is_some()
-                && meta.last_success != m.confirmed.get(&l.name).copied();
-            !(same || confirmed)
-        })
-        .map(|l| l.name)
-        .collect()
+    let before = m.clone();
+    let mut out = Vec::new();
+    for l in &manifest.lists {
+        if !enabled.contains(l.name.as_str()) {
+            continue;
+        }
+        let meta = store.load_meta(&l.name);
+        if meta.content_hash.as_deref() == Some(l.source_hash.as_str()) {
+            continue;
+        }
+        let entries = manifest
+            .stats
+            .per_list
+            .iter()
+            .find(|s| s.id == l.id)
+            .map_or(0, |s| s.entries);
+        if let Some(why) = why_awaited(&mut m, store, &l.name, &meta, entries, max_shrink_percent) {
+            out.push(Awaited {
+                name: l.name.clone(),
+                why,
+            });
+        }
+    }
+    if m != before {
+        save(data_dir, &m);
+    }
+    out
+}
+
+/// Why the list `name`, whose stored copy (`meta`) has other content than the inherited
+/// snapshot's, is still awaited (`None`: its copy is current).
+fn why_awaited(
+    m: &mut Mark,
+    store: &Store,
+    name: &str,
+    meta: &ListMeta,
+    entries: u64,
+    max_shrink_percent: u8,
+) -> Option<Why> {
+    if let Some(hash) = &meta.held_hash
+        && m.held.get(name).is_none_or(|h| h.hash != *hash)
+    {
+        m.held.insert(
+            name.to_owned(),
+            Sighting {
+                hash: hash.clone(),
+                at: meta.last_success,
+                rules: 0,
+            },
+        );
+    }
+    let confirmed = meta.has_content()
+        && meta.last_success.is_some()
+        && meta.last_success != m.confirmed.get(name).copied();
+    if !confirmed {
+        return Some(Why::Missing {
+            ask: meta.held_hash.is_none(),
+        });
+    }
+    // A file or inline list is short because someone edited it (ADR-147).
+    let url = meta.source.starts_with("http://") || meta.source.starts_with("https://");
+    if !url || m.held.get(name).is_some_and(|h| h.served_again(meta)) {
+        return None;
+    }
+    let seen = m
+        .counted
+        .get(name)
+        .filter(|s| meta.content_hash.as_deref() == Some(s.hash.as_str()));
+    if seen.is_some_and(|s| s.served_again(meta)) {
+        return None;
+    }
+    let rules = if let Some(s) = seen {
+        s.rules
+    } else {
+        // An unreadable copy is no copy.
+        let Ok(data) = store.read_source(name) else {
+            return Some(Why::Missing { ask: true });
+        };
+        let rules = parse_list(&data, ListOptions::default(), |_, _| {}).rules;
+        m.counted.insert(
+            name.to_owned(),
+            Sighting {
+                hash: meta.content_hash.clone().unwrap_or_default(),
+                at: meta.last_success,
+                rules,
+            },
+        );
+        rules
+    };
+    let short = (rules == 0 && entries > 0) || shrank_too_much(entries, rules, max_shrink_percent);
+    short.then_some(Why::Short { rules, entries })
 }
 
 /// At most this many list names in the log's and the health reason's sentences.
@@ -203,6 +354,7 @@ mod tests {
         fn copy(&self, name: &str, text: &str, confirmed: u64) {
             self.store.save_source(name, text.as_bytes()).unwrap();
             let meta = ListMeta {
+                source: format!("https://lists.example/{name}"),
                 content_hash: Some(content_hash(text.as_bytes())),
                 last_success: Some(confirmed),
                 ..ListMeta::default()
@@ -211,10 +363,15 @@ mod tests {
         }
 
         fn awaited(&self, enabled: &[&str]) -> Vec<String> {
+            self.why(enabled).into_iter().map(|a| a.name).collect()
+        }
+
+        fn why(&self, enabled: &[&str]) -> Vec<Awaited> {
             awaited(
                 self.dir.path(),
                 &self.store,
                 &enabled.iter().copied().collect(),
+                50,
             )
         }
     }
@@ -310,6 +467,101 @@ mod tests {
         let m = mark(n.dir.path()).unwrap();
         assert_eq!((m.applied, m.snapshot), ((3, 12), 4));
         assert_eq!(m.confirmed.get("ads"), Some(&200));
+    }
+
+    /// `n` block rules.
+    fn rules(n: usize) -> String {
+        let mut out = String::new();
+        for i in 0..n {
+            let _ = writeln!(out, "||n{i}.example^");
+        }
+        out
+    }
+
+    // REQ: CLU-005, FLT-004 (ADR-335, ADR-147) — a download with no rules, or far fewer than the
+    // inherited snapshot has of the list, counts only once the source has served it again.
+    #[test]
+    fn flt_004_a_download_with_far_fewer_rules_counts_when_served_again() {
+        let n = Node::new();
+        n.applied(1, 7);
+        let big = rules(3000);
+        n.snapshot(
+            4,
+            &[("big", &big), ("small", "||a.example^\n||b.example^\n")],
+        );
+        n.role(Role::Primary);
+        note(n.dir.path());
+        let both = ["big", "small"];
+        let short = |name: &str, rules, entries| Awaited {
+            name: name.into(),
+            why: Why::Short { rules, entries },
+        };
+        // No rules at all, whatever the list's size.
+        n.copy("big", "# temporarily unavailable\n", 100);
+        n.copy("small", "# temporarily unavailable\n", 100);
+        assert_eq!(n.why(&both), [short("big", 0, 3000), short("small", 0, 2)]);
+        // Looking again changes nothing: only the source serving it again does.
+        assert_eq!(n.why(&both).len(), 2);
+        // A list under 1,000 entries that lost rules but not all of them is taken.
+        n.copy("small", "||a.example^\n", 101);
+        // More than half of a long list gone.
+        n.copy("big", &rules(100), 101);
+        assert_eq!(n.why(&both), [short("big", 100, 3000)]);
+        // Other short content starts over, and half or more of the list is enough.
+        n.copy("big", &rules(99), 102);
+        assert_eq!(n.why(&both), [short("big", 99, 3000)]);
+        n.copy("big", &rules(1500), 103);
+        assert_eq!(n.awaited(&both), NONE);
+        n.copy("big", &rules(100), 104);
+        assert_eq!(n.why(&both), [short("big", 100, 3000)]);
+        // The same content confirmed again (a press or the next refresh): taken.
+        n.copy("big", &rules(100), 105);
+        assert_eq!(n.awaited(&both), NONE);
+    }
+
+    // REQ: CLU-005, FLT-004 (ADR-335) — a path or inline list is short because someone edited it,
+    // and a download the fetcher holds for shrinking isn't asked for again at once: the fetcher's
+    // second look counts as the source serving it twice.
+    #[test]
+    fn flt_004_edited_lists_and_held_downloads() {
+        let n = Node::new();
+        n.applied(1, 7);
+        let big = rules(3000);
+        n.snapshot(4, &[("big", &big)]);
+        n.role(Role::Primary);
+        // This node's own older copy, from when it was primary before.
+        n.copy("big", &rules(2000), 100);
+        note(n.dir.path());
+        assert_eq!(n.why(&["big"])[0].why, Why::Missing { ask: true });
+        let mut meta = n.store.load_meta("big");
+        meta.held_hash = Some(content_hash(rules(100).as_bytes()));
+        n.store.save_meta("big", &meta).unwrap();
+        assert_eq!(n.why(&["big"])[0].why, Why::Missing { ask: false });
+        // The second look: the fetcher stores it.
+        n.copy("big", &rules(100), 101);
+        assert_eq!(n.awaited(&["big"]), NONE);
+        for source in ["file:/etc/lists/big.txt", "inline:0123456789abcdef"] {
+            n.copy("big", &rules(3), 102);
+            let mut meta = n.store.load_meta("big");
+            meta.source = source.into();
+            n.store.save_meta("big", &meta).unwrap();
+            assert_eq!(n.awaited(&["big"]), NONE, "{source}");
+        }
+    }
+
+    // REQ: CLU-005, CLU-003 (ADR-335) — every member that has applied a version and isn't the
+    // primary follows; a primary and a node outside a cluster don't.
+    #[test]
+    fn clu_005_a_follower_compiles_nothing() {
+        let n = Node::new();
+        assert!(!follows(n.dir.path()), "outside a cluster");
+        n.applied(1, 7);
+        for role in [Role::Replica, Role::Emergency] {
+            n.role(role);
+            assert!(follows(n.dir.path()), "{role:?}");
+        }
+        n.role(Role::Primary);
+        assert!(!follows(n.dir.path()));
     }
 
     #[test]

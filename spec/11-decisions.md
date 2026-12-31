@@ -7672,25 +7672,38 @@ REQ: DNS-011, NFR-004.
 **Decision:**
 1. While the newest snapshot on a primary's disk is the one it took over (the inherited one), it compiles only when every list of that snapshot that the configuration still enables has a *current copy*: a stored source with the content the snapshot was compiled from (`source_hash`), or one the node has confirmed with the list's source since it took over (a download, a 304, a file read, the configured inline rules). Until then it keeps serving, and publishing, the inherited snapshot.
 2. "Since it took over" compares no clocks: `<data_dir>/cluster/takeover.json` records, when the node first runs as primary after a version applied as a replica, that version `(epoch, seq)`, the snapshot version on disk, and when each of that snapshot's lists had last been confirmed (`last_success` of the stored copy). A list was confirmed since the takeover when its stored copy says another time than the recorded one. The record survives a restart; another applied version is another takeover.
-3. While it waits, the fetcher is asked once to refresh every awaited list now, whatever its schedule says; after that the schedule and the retry ladder go on as ever.
-4. There is no time limit. Disabling or removing a list ends the wait for it (a list whose address changes is waited for until the new address answers). Lists added since the snapshot are never waited for.
-5. The wait is logged, and is the health reason `filter_waiting_for_lists` (degraded) with the lists' names. `telltale lists compile` refuses while it lasts.
-6. A node that never applied a version as a replica (a standalone node, a first primary) is not affected, and neither are replicas, emergency primaries (they compile nothing) and resolver pods.
+3. A download of a URL list with other content than the snapshot's that has no rules where the snapshot has entries, or that lost a larger share than `[filter] max_shrink_percent` of a list of 1,000 entries or more (the inherited snapshot's per-list entry count against the download's rule count), is not a current copy yet. It becomes one when the source has served the same content again: the next scheduled refresh, **Refresh now**, or `SIGUSR1`, as ADR-147 does against a node's own copy (a download the fetcher held against that copy counts as the first time). The node may have no copy of its own, so ADR-147 alone would not see the difference. Rules are counted once per content; what was seen is kept in `takeover.json`.
+4. While it waits, the fetcher is asked once to refresh every awaited list that has no current copy, whatever its schedule says, unless it has attempted it since it started or holds a download of it (two downloads in a row would count as served twice); after that the schedule and the retry ladder go on as ever.
+5. There is no time limit. Disabling or removing a list ends the wait for it (a list whose address changes is waited for until the new address answers). Lists added since the snapshot are never waited for.
+6. The wait is logged, and is the health reason `filter_waiting_for_lists` (degraded) with the lists' names. `telltale lists compile` refuses while it lasts. A configuration write made meanwhile (web UI, API, agent plan, import) that needs a compile and doesn't end the wait carries a warning that it is not in the filter yet.
+7. A node that follows a primary compiles nothing, whether by its list tasks (also when the reload that stops them after a demotion fails) or by `telltale lists compile`.
+8. A node that never applied a version as a replica (a standalone node, a first primary) is not affected, and neither are replicas, emergency primaries (they compile nothing) and resolver pods.
 
 **Consequences:**
 - While one list can't be fetched, no other list, blocked-service or list-configuration change reaches the filter of a cluster that has just failed over. Disabling or removing a list that isn't waited for takes effect when the wait ends, too. What doesn't need a compile still applies at once: quick rules, local records, devices, and which of the compiled lists a group uses. The operator's way out is to disable or remove the list, or to point it at an address that answers.
 - A healthy failover waits only for the downloads (or the 304s).
 - A download held for shrinking (ADR-147) is not a current copy: it waits for the next refresh, or **Refresh now**.
-- A promoted node running an older version does not wait; upgrade every node that can be promoted.
+- Not covered:
+  - A promoted node running an older version does not wait; upgrade every node that can be promoted.
+  - An install still on a list address that no longer serves the list (moved, or closed by its host) stays in the wait after a failover until the address changes, or the list is disabled or removed. Nothing else that needs a compile reaches the filter until then.
+  - A source that serves the same short content twice is believed; a list under 1,000 entries that lost most, but not all, of its rules is taken at once; an older copy of about the same size (a stale mirror) counts as current.
+  - A source whose short content differs on every download is never taken by itself.
+  - `path` lists count as the new primary's own file reads; inline rules as configured.
+  - An awaited list removed and added again under another name is not waited for (lists added since the snapshot never are).
+  - A node that was a replica once and is already primary when upgraded records a takeover at its first start, and may report the wait for lists that changed since its last compile.
+  - The Lists page has no marker of its own for the wait, and **Refresh now**'s answer says new content is compiled although the compile waits.
 - A shadow list is waited for like any other.
 - No new setting, API field or metric; one health reason code.
 
 **Alternatives considered:**
 - *Give up after a time limit:* the same change in what is blocked, later.
+- *Refuse only a download with no rules:* a truncated list would still replace a long one, and a failover would drop the shrink protection the cluster had just before.
+- *Accept a short list only on **Refresh now**:* differs from what ADR-147 does everywhere else, and the fetcher doesn't record who asked.
+- *Drop disabled and removed lists from the groups' masks, so that switching one off applies during the wait:* it changes how a pinned or rolled-back snapshot reads a list the configuration no longer has; left for a later decision.
 - *Send the list sources to replicas with the snapshot:* every eligible node could then compile at once. Much larger (replication, disk and memory on small replicas); a later decision, and compatible with this one.
 - *Carry a missing list's names over from the inherited snapshot:* regexes, modifier rules and `$badfilter` can't all be recovered from the compiled form.
 - *Count a confirmation dated after the snapshot's `created`, or after the takeover:* the first compares the old primary's clock with this node's; both count old copies as confirmed on a board whose clock is behind when it takes over (no battery clock, before NTP).
 
-**Verification:** unit `takeover.rs` (`clu_005_only_a_primary_that_followed_another_waits`, `flt_004_a_current_copy_is_the_inherited_content_or_one_confirmed_since`, `flt_004_disabling_removing_and_adding_lists`, `clu_005_the_takeover_survives_a_restart_and_ends_with_an_own_snapshot`), `lists.rs` `clu_005_the_compile_waits_and_then_compiles`, `health.rs` `clu_005_a_filter_that_waits_for_lists_is_degraded_and_names_them`, `fetch` `flt_004_a_list_asked_for_is_refreshed_once_ahead_of_its_schedule`; end to end `deploy/cluster/promotion-lists-e2e.sh` (a source down at the takeover; a node promoted again with old copies, with a source down and with all answering).
+**Verification:** unit `takeover.rs` (`clu_005_only_a_primary_that_followed_another_waits`, `flt_004_a_current_copy_is_the_inherited_content_or_one_confirmed_since`, `flt_004_disabling_removing_and_adding_lists`, `clu_005_the_takeover_survives_a_restart_and_ends_with_an_own_snapshot`, `flt_004_a_download_with_far_fewer_rules_counts_when_served_again`, `flt_004_edited_lists_and_held_downloads`, `clu_005_a_follower_compiles_nothing`), `lists.rs` (`clu_005_the_compile_waits_and_then_compiles`, `clu_005_lists_compile_refuses_while_it_waits`, `clu_005_a_follower_compiles_nothing`, `clu_005_starting_the_lists_records_the_takeover_first`, `clu_005_a_write_made_while_waiting_says_so`), `health.rs` `clu_005_a_filter_that_waits_for_lists_is_degraded_and_names_them`, `fetch` `flt_004_a_list_asked_for_is_refreshed_once_ahead_of_its_schedule`; end to end `deploy/cluster/promotion-lists-e2e.sh` (a source down at the takeover; a node promoted again with old copies, with a source down and with all answering; a download with no rules and a much shorter one; a waiting primary that steps down with an unreadable config file).
 
-REQ: CLU-003, CLU-004, CLU-005, FLT-004, OBS-015.
+REQ: CLU-003, CLU-004, CLU-005, FLT-004, OBS-015, API-002.

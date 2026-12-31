@@ -220,7 +220,7 @@ pub(crate) fn waiting_reasons(lists: &[String]) -> Vec<HealthReason> {
             DEGRADED,
             "filter_waiting_for_lists",
             format!(
-                "the filter is still the one this node took over as primary: it has no current copy of {named}, so list and filter changes wait (disable or remove a list to go without it)"
+                "the filter is still the one this node took over as primary: it has no current copy of {named}, so list and filter changes wait (make those downloads work, and use Refresh now to take a list that really is shorter; or disable or remove the list)"
             ),
             "#/lists",
         ),
@@ -973,7 +973,9 @@ mod tests {
             vec![("degraded", "filter_waiting_for_lists")]
         );
         assert!(r[0].summary.contains("ads, malware"), "{}", r[0].summary);
-        assert!(r[0].summary.contains("disable or remove a list"));
+        assert!(r[0].summary.contains("list and filter changes wait"));
+        assert!(r[0].summary.contains("Refresh now"));
+        assert!(r[0].summary.contains("disable or remove the list"));
         assert_eq!(r[0].link.as_deref(), Some("#/lists"));
     }
 

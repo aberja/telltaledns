@@ -9,9 +9,14 @@
 #   stale     a node that was primary before is promoted again while a source is unreachable: it
 #             does not go back to its old copy; disabling the list releases the filter;
 #   failback  the same with every source answering: it refreshes at once, and what the other
-#             primary added stays blocked throughout.
+#             primary added stays blocked throughout;
+#   degraded  a download with no rules, or far fewer than the filter has of the list, doesn't end
+#             the wait (a write made meanwhile says so) until the source recovers, or Refresh now
+#             has it served again;
+#   demoted   a waiting primary that steps down while its config file doesn't parse compiles
+#             nothing.
 # Usage: deploy/cluster/promotion-lists-e2e.sh [path/to/telltale]   (default: target/debug/telltale)
-# E2E_CASE=down|stale|failback runs one of them.
+# E2E_CASE=down|stale|failback|degraded|demoted runs one of them.
 set -euo pipefail
 B=${1:-target/debug/telltale}
 B=$(cd "$(dirname "$B")" && pwd)/$(basename "$B")
@@ -316,11 +321,92 @@ case_failback() {
   echo "ok"
 }
 
+# `count` block names besides `first` (empty: none).
+big_list() { # file first count
+  { [ -z "$2" ] || echo "$2"; for i in $(seq 0 $(($3 - 1))); do echo "||n$i.big.test^"; done; } > "$1"
+}
+# A write through the API on the node whose API is on port $2; the answer is left in put.json.
+api_write() { # method api-port path [json]
+  local code
+  code=$(curl -s -o "$E/put.json" -w '%{http_code}' -b "$E/jar" -X "$1" -H "x-csrf-token: $CSRF" \
+    -H 'content-type: application/json' ${4:+-d "$4"} "http://127.0.0.1:$2$3")
+  [ "$code" = 200 ] || fail "$1 $3 answered $code: $(cat "$E/put.json")"
+}
+new_primary_has() { # list
+  for _ in $(seq 100); do [ -f "$E/r/lists/$1.src.zst" ] && return 0; sleep 0.1; done
+  fail "the new primary never downloaded '$1'"
+}
+
+case_degraded() {
+  echo "== the source answers the new primary with no rules"
+  fresh_cluster
+  printf '# temporarily unavailable, try again later\n' > "$E/www/remote.txt"
+  stop_p; promote_live 27852
+  new_primary_has remote
+  stays_blocked $R remote.test 8 || fail "a download with no rules ended the wait"
+  login 27852
+  case "$(waiting 27852)" in *remote*) ;; *) fail "health doesn't name the list it waits for" ;; esac
+  grep -q "far fewer rules" "$E/r.log" || fail "the log doesn't say why the download doesn't count"
+  api_write PUT 27852 /api/v1/lists/mine '{"rules":["||mine.test^"]}'
+  grep -q "Not in the filter yet" "$E/put.json" || fail "a list added while waiting doesn't say so: $(cat "$E/put.json")"
+  printf '||remote.test^\n' > "$E/www/remote.txt"
+  kill -USR1 "$R_PID"
+  wait_blocked $R mine.test 20 || fail "the new primary didn't compile once the source recovered"
+  blocked $R remote.test || fail "remote.test isn't blocked by the new primary's own snapshot"
+  wait_released 27852 || fail "health still says the filter waits: $(waiting 27852)"
+  echo "ok"
+
+  echo "== a list that really shrank: Refresh now takes it"
+  fresh_cluster
+  big_list "$E/www/remote.txt" '||remote.test^' 3000
+  kill -USR1 "$P_PID"
+  wait_blocked $R n2999.big.test 20 || fail "the replica doesn't have the long list"
+  big_list "$E/www/remote.txt" '' 100
+  stop_p; promote_live 27852
+  new_primary_has remote
+  stays_blocked $R n2999.big.test 8 || fail "a much shorter download ended the wait"
+  blocked $R remote.test || fail "remote.test stopped being blocked"
+  login 27852
+  api_write POST 27852 /api/v1/lists/remote/refresh
+  for _ in $(seq 100); do blocked $R n2999.big.test || break; sleep 0.2; done
+  blocked $R n2999.big.test && fail "Refresh now didn't take the shorter list"
+  blocked $R n99.big.test || fail "the shorter list isn't blocked"
+  wait_released 27852 || fail "health still says the filter waits: $(waiting 27852)"
+  echo "ok"
+}
+
+case_demoted() {
+  echo "== a waiting primary steps down while its config file doesn't parse"
+  other_primary_adds_a_name
+  touch "$E/www/remote.txt.down"
+  promote p
+  wait_blocked $P fresh.test 10 || fail "the promoted node doesn't serve"
+  start_r
+  wait_blocked $R fresh.test 10 || fail "the follower doesn't block fresh.test"
+  sleep 4
+  login 27851
+  case "$(waiting 27851)" in *remote*) ;; *) fail "the promoted node doesn't wait" ;; esac
+  compiled=$(grep -c "filter snapshot compiled" "$E/p.log" || true)
+  kill -STOP "$P_PID"
+  promote_live 27852
+  echo 'this is not = = toml' >> "$E/p.toml"
+  kill -CONT "$P_PID"
+  sleep 14
+  grep -q "stepping down" "$E/p.log" || fail "the first node never stepped down"
+  grep -q "reload failed" "$E/p.log" || fail "the reload didn't fail: the case tests nothing"
+  [ "$(grep -c "filter snapshot compiled" "$E/p.log" || true)" = "$compiled" ] \
+    || fail "a node that follows a primary compiled a filter"
+  blocked $P fresh.test || fail "the node that stepped down stopped blocking fresh.test"
+  echo "ok"
+}
+
 case ${E2E_CASE:-all} in
   down) case_down ;;
   stale) case_stale ;;
   failback) case_failback ;;
-  all) case_down; case_stale; case_failback ;;
-  *) echo "E2E_CASE must be down, stale or failback"; exit 2 ;;
+  degraded) case_degraded ;;
+  demoted) case_demoted ;;
+  all) case_down; case_stale; case_failback; case_degraded; case_demoted ;;
+  *) echo "E2E_CASE must be down, stale, failback, degraded or demoted"; exit 2 ;;
 esac
 echo "PASS"

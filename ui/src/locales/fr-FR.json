@@ -2575,6 +2575,7 @@
     ["The cluster is pinned to version {version} (by {by}: {reason})","Le cluster est épinglé à la version {version} (par {by} : {reason})"],
     ["The cluster is pinned: configuration changes wait","Cluster épinglé : les modifications de configuration sont en attente"],
     ["The data disk is {pct}% full","Le disque de données est rempli à {pct}%"],
+    ["The filter is still the one this node took over as primary, so list and filter changes wait until it has a current copy of: {lists}. Make those downloads work (Refresh now takes a list that really is shorter), or disable or remove the lists.","Le filtre est toujours celui que ce nœud a repris en devenant primaire : les modifications de listes et de filtrage attendent qu’il ait une copie à jour de : {lists}. Faites aboutir ces téléchargements (« Actualiser maintenant » accepte une liste réellement plus courte), ou désactivez ou supprimez ces listes."],
     ["The history store couldn't be opened","Impossible d’ouvrir le stockage de l’historique"],
     ["The history store couldn't be read","Impossible de lire le stockage de l’historique"],
     ["The history store failed {failures} writes in a row","Le stockage de l’historique a subi {failures} échecs d’écriture consécutifs"],

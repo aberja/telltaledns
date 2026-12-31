@@ -4,7 +4,7 @@
 //! REQ: FLT-003, FLT-004. Both run only where lists are compiled: role `all` or `controller`.
 //! Failures here are logged and never affect DNS (AGENTS.md rule 5).
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::future::Future;
 use std::io::Write;
 use std::net::{IpAddr, SocketAddr};
@@ -28,6 +28,7 @@ use tokio::task::JoinHandle;
 use tracing::{error, info, warn};
 
 use crate::pipeline::Pipeline;
+use crate::takeover::{Awaited, Why};
 
 /// Resolves list hostnames like hostname upstreams do (UPS-009): through the system resolvers
 /// minus our own listeners. When the system resolver *is* this server (a Pi pointing
@@ -113,6 +114,14 @@ impl ListsShared {
             limits: crate::list_now::Limits::default(),
             waiting: Mutex::new(Vec::new()),
         }
+    }
+
+    /// Replaces the lists the compile waits for; returns those it waited for.
+    fn set_waiting(&self, lists: Vec<String>) -> Vec<String> {
+        std::mem::replace(
+            &mut *self.waiting.lock().unwrap_or_else(PoisonError::into_inner),
+            lists,
+        )
     }
 
     /// The lists the compile waits for (see [`crate::takeover`]).
@@ -273,6 +282,8 @@ impl Lists {
 #[derive(Debug, Clone)]
 struct CompileSettings {
     data_dir: PathBuf,
+    /// `[filter] max_shrink_percent` (REQ: FLT-004, ADR-335: what a takeover compares too).
+    max_shrink_percent: u8,
     snapshots: PathBuf,
     /// Threads when nothing is filtering yet: blocking should start as soon as possible.
     threads: usize,
@@ -301,6 +312,7 @@ impl CompileSettings {
     fn from_config(cfg: &Config) -> Self {
         Self {
             data_dir: PathBuf::from(cfg.node.data_dir.as_str()),
+            max_shrink_percent: cfg.filter.max_shrink_percent,
             snapshots: Path::new(cfg.node.data_dir.as_str()).join("snapshots"),
             threads: compile_threads(cfg.filter.compile_threads),
             live_threads: live_compile_threads(cfg.filter.compile_threads),
@@ -372,45 +384,127 @@ fn up_to_date(manifest: &Manifest, inputs: &[(CompileSpec, String, u64)]) -> boo
 }
 
 /// REQ: CLU-005, FLT-004 (ADR-335) — the lists a compile of `specs` waits for on a node that took
-/// over as primary (see [`crate::takeover`]).
-fn awaited(store: &Store, settings: &CompileSettings, specs: &[CompileSpec]) -> Vec<String> {
+/// over as primary (see [`crate::takeover`]). Blocking.
+fn awaited(store: &Store, settings: &CompileSettings, specs: &[CompileSpec]) -> Vec<Awaited> {
     let enabled = specs.iter().map(|s| s.name.as_str()).collect();
-    crate::takeover::awaited(&settings.data_dir, store, &enabled)
+    crate::takeover::awaited(
+        &settings.data_dir,
+        store,
+        &enabled,
+        settings.max_shrink_percent,
+    )
 }
 
-/// REQ: CLU-005, FLT-004 (ADR-335) — publishes what the compile waits for (the health reason reads
-/// it), logs when that changes, and has the fetcher ask at once for each list newly awaited (a
-/// copy confirmed hours ago may not be due for a day). True while it waits.
-fn note_waiting(shared: &ListsShared, asked: &mut HashSet<String>, lists: Vec<String>) -> bool {
-    let before = std::mem::replace(
-        &mut *shared
-            .waiting
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner),
-        lists.clone(),
-    );
-    if lists.is_empty() {
+/// What the compile loop has said and asked about the lists it waits for.
+#[derive(Debug, Default)]
+struct Told {
+    asked: HashSet<String>,
+    short: HashSet<(String, u64)>,
+}
+
+/// REQ: CLU-005, FLT-004 (ADR-335) — publishes what the compile waits for (the health reason and
+/// the writes' warning read it), logs when that changes, and has the fetcher ask at once for each
+/// list newly without a copy (one confirmed hours ago may not be due for a day). True while it
+/// waits.
+fn note_waiting(shared: &ListsShared, told: &mut Told, lists: Vec<Awaited>) -> bool {
+    let names: Vec<String> = lists.iter().map(|a| a.name.clone()).collect();
+    let before = shared.set_waiting(names.clone());
+    if names.is_empty() {
         if !before.is_empty() {
             info!("no list is awaited any more: this primary compiles its own filter");
         }
-        asked.clear();
+        *told = Told::default();
         return false;
     }
-    if before != lists {
+    if before != names {
         warn!(
-            lists = %crate::takeover::names(&lists),
-            count = lists.len(),
+            lists = %crate::takeover::names(&names),
+            count = names.len(),
             "this node took over as primary and keeps the filter it took over until it has a current copy of every list in it: list and filter changes wait (disable or remove a list to go without it)"
         );
     }
-    let new: Vec<String> = lists
-        .into_iter()
-        .filter(|l| asked.insert(l.clone()))
-        .collect();
-    if !new.is_empty() {
-        shared.fetcher.refresh_soon(&new);
+    let mut ask = Vec::new();
+    for a in lists {
+        match a.why {
+            Why::Missing { ask: true } => {
+                if told.asked.insert(a.name.clone()) {
+                    ask.push(a.name);
+                }
+            }
+            Why::Missing { ask: false } => {}
+            Why::Short { rules, entries } => {
+                if told.short.insert((a.name.clone(), rules)) {
+                    warn!(
+                        list = %a.name,
+                        rules,
+                        entries,
+                        "the list's source serves far fewer rules than the filter has of it: that counts once the source serves the same content again (Refresh now takes it at once); or disable or remove the list"
+                    );
+                }
+            }
+        }
+    }
+    if !ask.is_empty() {
+        shared.fetcher.refresh_soon(&ask);
     }
     true
+}
+
+/// REQ: CLU-005, API-002 (ADR-335) — what a configuration write says while the compile waits:
+/// `None` when it doesn't wait, when `after` needs nothing compiled that `before` didn't, or when
+/// the change ends the wait.
+pub(crate) fn wait_warning(
+    shared: &ListsShared,
+    before: &Config,
+    after: &Config,
+) -> Option<String> {
+    let waiting = shared.waiting();
+    if waiting.is_empty() {
+        return None;
+    }
+    let before = telltale_config::services::expand(before);
+    let after = telltale_config::services::expand(after);
+    let enabled = |c: &'_ Config| -> BTreeMap<String, _> {
+        c.list
+            .iter()
+            .filter(|l| l.enabled)
+            .map(|l| {
+                let compiled = (
+                    l.url.clone(),
+                    l.path.clone(),
+                    l.rules.clone(),
+                    l.kind,
+                    l.match_mode,
+                );
+                (l.name.to_string(), compiled)
+            })
+            .collect()
+    };
+    let (was, will) = (enabled(&before), enabled(&after));
+    if !waiting.iter().any(|n| will.contains_key(n)) {
+        return None;
+    }
+    let served: HashSet<String> = shared
+        .compiled
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .iter()
+        .flat_map(|c| c.manifest.lists.iter().map(|l| l.name.clone()))
+        .collect();
+    // Which of the compiled services a group blocks applies at once; a list of the operator's
+    // needs a compile for any change, switching it off included.
+    let service = |n: &str| n.starts_with(telltale_config::services::PREFIX);
+    let added = will.iter().any(|(n, l)| match was.get(n) {
+        Some(w) => w != l,
+        None => !(service(n) && served.contains(n)),
+    });
+    let dropped = was.keys().any(|n| !service(n) && !will.contains_key(n));
+    (added || dropped).then(|| {
+        format!(
+            "Not in the filter yet: this node took over as cluster primary, and its filter waits for a current copy of {}. This change takes effect when that wait ends (Health says how to end it).",
+            crate::takeover::names(&waiting)
+        )
+    })
 }
 
 /// What gets a compile's matcher before its snapshot is finished, with the snapshot's directory.
@@ -731,21 +825,38 @@ fn serve_newest(shared: &ListsShared, settings: &CompileSettings, publisher: &Pu
     }
 }
 
-/// REQ: CLU-005, FLT-004 (ADR-335) — what to compile, once no list is awaited (see
-/// [`crate::takeover`]; at once on any node that didn't take over). `None`: the lists stopped.
+/// REQ: CLU-005, CLU-003, FLT-004 (ADR-335) — what to compile, once this node may: not while it
+/// follows a primary, and on one that took over not while a list is awaited (see
+/// [`crate::takeover`]); at once on any other node. `None`: the lists stopped.
 async fn lists_here(
     shared: &ListsShared,
     settings: &CompileSettings,
     specs: &mut watch::Receiver<Arc<Vec<CompileSpec>>>,
     changed: &mut watch::Receiver<u64>,
-    asked: &mut HashSet<String>,
+    told: &mut Told,
 ) -> Option<Arc<Vec<CompileSpec>>> {
     loop {
         let current = Arc::clone(&specs.borrow_and_update());
         changed.borrow_and_update();
-        let waiting = awaited(shared.fetcher.store(), settings, &current);
-        if !note_waiting(shared, asked, waiting) {
-            return Some(current);
+        // Also when the reload that stops this task after a demotion failed.
+        if crate::takeover::follows(&settings.data_dir) {
+            shared.set_waiting(Vec::new());
+            *told = Told::default();
+        } else {
+            let (store, settings, specs) = (
+                shared.fetcher.store().clone(),
+                settings.clone(),
+                Arc::clone(&current),
+            );
+            // Off the runtime: a stored list may be parsed to count its rules.
+            match tokio::task::spawn_blocking(move || awaited(&store, &settings, &specs)).await {
+                Ok(waiting) => {
+                    if !note_waiting(shared, told, waiting) {
+                        return Some(current);
+                    }
+                }
+                Err(e) => error!("list compile: can't see which lists are awaited: {e}"),
+            }
         }
         tokio::select! {
             r = changed.changed() => r.ok()?,
@@ -767,12 +878,12 @@ async fn compile_loop(
 ) {
     let store = shared.fetcher.store().clone();
     serve_newest(&shared, &settings, &publisher);
-    let mut asked = HashSet::new();
+    let mut told = Told::default();
     loop {
         // REQ: CLU-005, CLU-004 (ADR-335) — after a takeover the inherited snapshot keeps
         // serving, and being published, until every list in it is here.
         let Some(current) =
-            lists_here(&shared, &settings, &mut specs, &mut changed, &mut asked).await
+            lists_here(&shared, &settings, &mut specs, &mut changed, &mut told).await
         else {
             return;
         };
@@ -882,12 +993,22 @@ pub(crate) fn compile_now(
     }
     let io = |e: std::io::Error| e.to_string();
     let specs = compile_specs(&telltale_config::services::expand(cfg));
+    // REQ: CLU-003 (ADR-335) — a follower compiles nothing, by hand either.
+    if crate::takeover::follows(&settings.data_dir) {
+        return Err(
+            "this node follows the cluster primary: it serves the filter the primary compiles, and compiles none of its own"
+                .to_owned(),
+        );
+    }
     // REQ: CLU-005, FLT-004 (ADR-335) — a primary that waits for lists compiles no snapshot by hand
     // either: a restart would serve and publish it.
     let running = compile_specs(&telltale_config::services::expand(
         &crate::replication::effective(cfg),
     ));
-    let waiting = awaited(&store, &settings, &running);
+    let waiting: Vec<String> = awaited(&store, &settings, &running)
+        .into_iter()
+        .map(|a| a.name)
+        .collect();
     if !waiting.is_empty() {
         return Err(format!(
             "this node took over as cluster primary and keeps the filter it took over until it has a current copy of: {}. Run `telltale lists fetch` once their sources answer, or disable or remove them",
@@ -1212,21 +1333,20 @@ mod tests {
         assert_eq!(serving(), (2, false, Lookup::Indexed));
     }
 
-    /// REQ: CLU-005, FLT-004 (ADR-335) — on a node that took over, the compile loop keeps the
-    /// inherited snapshot while a list is missing, says which, and compiles once it is here.
-    #[tokio::test]
-    async fn clu_005_the_compile_waits_and_then_compiles() {
+    /// A cluster node in `dir` that applied a version with snapshot 1 (list `ads`) and was then
+    /// promoted, and its configuration.
+    fn promoted(dir: &Path) -> (Config, telltale_cluster::node::Identity) {
         use telltale_cluster::node::{self, Role};
-        let tmp = tempfile::tempdir().unwrap();
         let mut cfg = Config::default();
         cfg.node.data_dir =
-            telltale_config::SafeString::new(tmp.path().to_string_lossy()).expect("a temp path");
-        // A cluster node that applied a version with snapshot 1 and was then promoted.
+            telltale_config::SafeString::new(dir.to_string_lossy()).expect("a temp path");
+        cfg.list =
+            list_entries("[[list]]\nname = \"ads\"\nurl = \"https://127.0.0.1:1/ads.txt\"\n");
         let mut id =
-            node::Identity::init(tmp.path(), "t", vec!["https://127.0.0.1:1".into()], "a").unwrap();
+            node::Identity::init(dir, "t", vec!["https://127.0.0.1:1".into()], "a").unwrap();
         id.save_role(Role::Primary, 2).unwrap();
         std::fs::write(
-            node::dir_of(tmp.path()).join("applied.json"),
+            node::dir_of(dir).join("applied.json"),
             serde_json::to_vec(&telltale_cluster::sync::ClusterManifest::default()).unwrap(),
         )
         .unwrap();
@@ -1239,46 +1359,174 @@ mod tests {
                 source_hash: telltale_filter::fetch::content_hash(text.as_bytes()),
                 size: text.len() as u64,
             }],
-            &tmp.path().join("snapshots/1"),
+            &dir.join("snapshots/1"),
             &CompileOptions {
                 version: 1,
                 ..CompileOptions::default()
             },
         )
         .unwrap();
-        let fetcher = build_fetcher(&cfg).unwrap();
-        let store = fetcher.store().clone();
-        let settings = CompileSettings::from_config(&cfg);
-        let specs = vec![CompileSpec {
+        (cfg, id)
+    }
+
+    fn list_entries(toml: &str) -> Vec<telltale_config::FilterList> {
+        telltale_config::Loader::new()
+            .toml_str("t.toml", toml)
+            .env(Vec::<(String, String)>::new())
+            .load()
+            .unwrap()
+            .config
+            .list
+    }
+
+    fn ads() -> Vec<CompileSpec> {
+        vec![CompileSpec {
             name: "ads".into(),
             options: ListOptions::default(),
-        }];
-        let shared = ListsShared::detached(fetcher);
-        let mut asked = HashSet::new();
-        assert!(note_waiting(
-            &shared,
-            &mut asked,
-            awaited(&store, &settings, &specs)
-        ));
-        assert_eq!(shared.waiting(), ["ads"]);
-        // The source gives other content, confirmed now: the wait is over, and it compiles.
-        store.save_source("ads", b"||new.example^\n").unwrap();
+        }]
+    }
+
+    /// A stored copy of `ads` with other content than the snapshot's, confirmed at `confirmed`.
+    fn stored(store: &Store, confirmed: u64) {
+        let text = b"||new.example^\n";
+        store.save_source("ads", text).unwrap();
         let meta = telltale_filter::fetch::ListMeta {
-            content_hash: Some(telltale_filter::fetch::content_hash(b"||new.example^\n")),
-            last_success: Some(u64::MAX),
+            source: "https://127.0.0.1:1/ads.txt".into(),
+            content_hash: Some(telltale_filter::fetch::content_hash(text)),
+            last_success: Some(confirmed),
             ..Default::default()
         };
         store.save_meta("ads", &meta).unwrap();
-        assert!(!note_waiting(
-            &shared,
-            &mut asked,
-            awaited(&store, &settings, &specs)
-        ));
+    }
+
+    /// REQ: CLU-005, FLT-004 (ADR-335) — on a node that took over, the compile loop keeps the
+    /// inherited snapshot while a list is missing, says which, and compiles once it is here.
+    #[test]
+    fn clu_005_the_compile_waits_and_then_compiles() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (cfg, _) = promoted(tmp.path());
+        let fetcher = build_fetcher(&cfg).unwrap();
+        let store = fetcher.store().clone();
+        let settings = CompileSettings::from_config(&cfg);
+        let shared = ListsShared::detached(fetcher);
+        let mut told = Told::default();
+        let lists = awaited(&store, &settings, &ads());
+        assert!(note_waiting(&shared, &mut told, lists));
+        assert_eq!(shared.waiting(), ["ads"]);
+        // The source gives other content, confirmed now: the wait is over, and it compiles.
+        stored(&store, u64::MAX);
+        let lists = awaited(&store, &settings, &ads());
+        assert!(!note_waiting(&shared, &mut told, lists));
         assert_eq!(shared.waiting(), Vec::<String>::new());
-        let (report, _) = compile_if_changed(&store, &settings, &specs, false, None)
+        let (report, _) = compile_if_changed(&store, &settings, &ads(), false, None)
             .unwrap()
             .expect("new content compiles");
         assert_eq!(report.manifest.version, 2);
+    }
+
+    /// REQ: CLU-005, FLT-004 (ADR-335) — `telltale lists compile` refuses while the node waits,
+    /// and writes no snapshot.
+    #[test]
+    fn clu_005_lists_compile_refuses_while_it_waits() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (cfg, _) = promoted(tmp.path());
+        let store = Store::open(tmp.path()).unwrap();
+        // An older copy, from before the takeover.
+        stored(&store, 100);
+        let err = compile_now(&cfg, None, &mut Vec::new()).unwrap_err();
+        assert!(err.contains("took over as cluster primary"), "{err}");
+        assert_eq!(snapshot_versions(&tmp.path().join("snapshots")).len(), 1);
+        // Confirmed since: it compiles.
+        stored(&store, 101);
+        assert_eq!(compile_now(&cfg, None, &mut Vec::new()), Ok(true));
+        assert_eq!(snapshot_versions(&tmp.path().join("snapshots")).len(), 2);
+    }
+
+    /// REQ: CLU-005, CLU-003 (ADR-335) — a follower compiles nothing, by the running loop (also
+    /// when the reload that stops it failed) and by hand; once it is primary again it may.
+    #[tokio::test]
+    async fn clu_005_a_follower_compiles_nothing() {
+        use telltale_cluster::node::Role;
+        let tmp = tempfile::tempdir().unwrap();
+        let (cfg, mut id) = promoted(tmp.path());
+        id.save_role(Role::Replica, 3).unwrap();
+        let fetcher = build_fetcher(&cfg).unwrap();
+        stored(fetcher.store(), 100);
+        let settings = CompileSettings::from_config(&cfg);
+        let shared = ListsShared::detached(fetcher);
+        let (_spec_tx, mut specs) = watch::channel(Arc::new(ads()));
+        let (_changed_tx, mut changed) = watch::channel(0);
+        let mut told = Told::default();
+        let wait = Duration::from_millis(300);
+        assert!(
+            tokio::time::timeout(
+                wait,
+                lists_here(&shared, &settings, &mut specs, &mut changed, &mut told)
+            )
+            .await
+            .is_err()
+        );
+        assert_eq!(shared.waiting(), Vec::<String>::new());
+        let err = compile_now(&cfg, None, &mut Vec::new()).unwrap_err();
+        assert!(err.contains("follows the cluster primary"), "{err}");
+        // Promoted again, with a list it confirms afterwards.
+        std::fs::remove_file(telltale_cluster::node::dir_of(tmp.path()).join("takeover.json")).ok();
+        id.save_role(Role::Primary, 4).unwrap();
+        crate::takeover::note(tmp.path());
+        stored(shared.fetcher.store(), 101);
+        let ready = tokio::time::timeout(
+            Duration::from_secs(10),
+            lists_here(&shared, &settings, &mut specs, &mut changed, &mut told),
+        )
+        .await;
+        assert!(matches!(ready, Ok(Some(_))));
+    }
+
+    /// REQ: CLU-005 (ADR-335) — `Lists::start` records the takeover before any task runs, so a
+    /// confirmation the fetcher records is told apart from those the node had already.
+    #[tokio::test]
+    async fn clu_005_starting_the_lists_records_the_takeover_first() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (cfg, _) = promoted(tmp.path());
+        let pipeline = crate::pipeline::tests_support::pipeline_from(&cfg);
+        let lists = Lists::start(&cfg, &pipeline).expect("a list is configured");
+        // No await since the start: the spawned tasks haven't run on this one-thread runtime.
+        assert!(
+            telltale_cluster::node::dir_of(tmp.path())
+                .join("takeover.json")
+                .is_file()
+        );
+        lists.stop();
+    }
+
+    /// REQ: CLU-005, API-002 (ADR-335) — a write made while the compile waits says it isn't in
+    /// the filter yet, when it needs a compile and doesn't end the wait.
+    #[test]
+    fn clu_005_a_write_made_while_waiting_says_so() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (mut cfg, _) = promoted(tmp.path());
+        cfg.list = list_entries(
+            "[[list]]\nname = \"ads\"\nurl = \"https://a.example/a.txt\"\n[[list]]\nname = \"more\"\nrules = [\"||more.example^\"]\n",
+        );
+        let shared = ListsShared::detached(build_fetcher(&cfg).unwrap());
+        let edit = |f: &dyn Fn(&mut Config)| {
+            let mut after = cfg.clone();
+            f(&mut after);
+            wait_warning(&shared, &cfg, &after)
+        };
+        let off = |c: &mut Config| c.list[1].enabled = false;
+        assert_eq!(edit(&off), None, "nothing is awaited");
+        shared.set_waiting(vec!["ads".into()]);
+        let said = edit(&off).expect("switching off a list needs a compile");
+        assert!(said.contains("waits for a current copy of ads"), "{said}");
+        assert!(edit(&|c| c.list.truncate(1)).is_some(), "removed");
+        assert!(edit(&|c| c.list[1].kind = telltale_config::ListKind::Allow).is_some());
+        let more = list_entries("[[list]]\nname = \"new\"\nrules = [\"||n.example^\"]\n");
+        assert!(edit(&|c| c.list.extend(more.clone())).is_some(), "added");
+        // Nothing to compile, or the wait ends with it.
+        assert_eq!(edit(&|_| {}), None);
+        assert_eq!(edit(&|c| c.list[0].enabled = false), None);
+        assert_eq!(edit(&|c| drop(c.list.remove(0))), None);
     }
 
     #[test]

@@ -131,6 +131,8 @@
   let presetsLoaded = $state(false);
   let authorityChecked = $state(false);
   let presetError = $state<unknown>(null);
+  // REQ: CLU-005, API-002 (ADR-335) — "Add" has no preview: what the answer warns about is shown.
+  let presetWarnings = $state<string[]>([]);
   let presetBusy = $state(false);
   const presetWritable = $derived(writable && authorityChecked && gitops.writable);
   let editorRevision = $state(0);
@@ -175,10 +177,11 @@
     if (presetBusy || !presetWritable || !writable) return;
     presetBusy = true;
     presetError = null;
+    presetWarnings = [];
     try {
       applyLists(await api.lists());
       if (configured(p)) return;
-      await api.putEntry('lists', p.name, { url: p.url, mode });
+      presetWarnings = (await api.putEntry('lists', p.name, { url: p.url, mode })).warnings;
       editorRevision++;
       applyLists(await api.lists());
     } catch (e) {
@@ -392,6 +395,7 @@
   {#snippet suggestedTab()}
     <GitopsNotice />
     <ErrorNote error={presetError} />
+    {#each presetWarnings as w, i (i)}<p class="small warn-text" role="status" translate="no" data-testid="preset-warning">{w}</p>{/each}
     {#if presetsLoaded && presets.length === 0 && !presetError}
       <p class="empty muted">{t('No suggested lists available.')}</p>
     {:else}

@@ -10266,6 +10266,13 @@ fn plan_override(
     {
         warnings.push(n);
     }
+    // REQ: CLU-005, API-002 (ADR-335) — a primary that waits for lists compiles nothing yet: a
+    // write that needs a compile says so, whatever way it came.
+    if let Some(lists) = src.lists.load().as_ref()
+        && let Some(w) = crate::lists::wait_warning(lists, before_cfg, &merged)
+    {
+        warnings.push(w);
+    }
     // REQ: API-016 (ADR-271) — the sentence follows the result: a DELETE that puts the files' entry
     // back (an override reverted, a hidden entry brought back) is a setting, not a removal.
     let (recent_queries, mut impact) = managed_impact(src, w.kind, &name, after.is_some());

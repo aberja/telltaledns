@@ -207,6 +207,8 @@
   let texts = $state<Record<string, string>>({});
   let preview = $state<S['ConfigChange'] | null>(null);
   let result = $state<S['ConfigChange'] | null>(null);
+  // REQ: CLU-005, API-002 (ADR-335) — a removal applied without a preview still shows what the answer warns about.
+  let removedWarnings = $state<string[]>([]);
   let busy = $state(false);
   let formError = $state<unknown>(null);
   let activeTab = $state('configured');
@@ -422,6 +424,7 @@
   async function apply() {
     if (!editing) return;
     busy = true;
+    removedWarnings = [];
     try {
       result = await api.putEntry(path, editing.name.trim(), body(), false);
       preview = null;
@@ -457,7 +460,9 @@
     error = null;
     formError = null;
     try {
+      removedWarnings = [];
       result = await api.deleteEntry(path, name);
+      if (!removing) removedWarnings = result.warnings;
       removing = null;
       await load();
       onchanged?.();
@@ -566,6 +571,7 @@
           </table>
         </div>
       {/if}
+      {#each removedWarnings as w, i (i)}<p class="small warn-text" role="status" translate="no" data-testid="removed-warning">{w}</p>{/each}
       {#if actionOut}
         <p class="notice small {actionOut.ok ? 'ok' : 'bad'}" role="status" data-testid="row-action-result">
           <strong translate="no">{actionOut.name}</strong>: {actionOut.text}

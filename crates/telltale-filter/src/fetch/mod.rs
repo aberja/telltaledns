@@ -208,6 +208,14 @@ enum Rejected {
 /// swings a lot from a few edits.
 const SHRINK_MIN_LINES: u64 = 1_000;
 
+/// REQ: FLT-004 (ADR-147) — whether a list that went from `before` lines (or rules) to `now` lost
+/// more than `max_shrink_percent` allows. Short lists never do.
+pub fn shrank_too_much(before: u64, now: u64, max_shrink_percent: u8) -> bool {
+    before >= SHRINK_MIN_LINES
+        && now.saturating_mul(100)
+            < before.saturating_mul(100 - u64::from(max_shrink_percent.min(100)))
+}
+
 impl std::fmt::Debug for Fetcher {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Fetcher")
@@ -231,6 +239,8 @@ pub struct Fetcher {
     /// REQ: FLT-004, CLU-005 (ADR-335) — lists to refresh now whatever their schedule says, until
     /// their refresh starts ([`Fetcher::refresh_soon`]).
     asked: Mutex<HashSet<String>>,
+    /// When this fetcher was made (unix seconds): what it has attempted since isn't asked for.
+    started: u64,
     /// REQ: FLT-004 (ADR-206) — a list's next refresh moved earlier (a recheck after a press):
     /// `run` works out when to wake again.
     rescheduled: Notify,
@@ -266,6 +276,7 @@ impl Fetcher {
             refused: Mutex::new(HashMap::new()),
             refresh_now: Notify::new(),
             asked: Mutex::new(HashSet::new()),
+            started: unix_now(),
             rescheduled: Notify::new(),
             flights: Mutex::new(HashMap::new()),
         }
@@ -296,14 +307,23 @@ impl Fetcher {
 
     /// REQ: FLT-004, CLU-005 (ADR-335) — has `run` refresh `names` now, whatever their schedule
     /// says: the schedule's own refresh (retries, and recorded as any other), only earlier. One
-    /// that is refreshing already isn't asked again.
+    /// that is refreshing, or that this fetcher has attempted already, isn't asked again (two
+    /// downloads in a row would count as the source serving the same content twice: ADR-147).
     pub fn refresh_soon(&self, names: &[String]) {
         {
             let flights = self.flights.lock().unwrap_or_else(PoisonError::into_inner);
+            let wanted: Vec<String> = names
+                .iter()
+                .filter(|n| {
+                    !flights.contains_key(*n)
+                        && self.meta(n).last_attempt.is_none_or(|t| t < self.started)
+                })
+                .cloned()
+                .collect();
             self.asked
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
-                .extend(names.iter().filter(|n| !flights.contains_key(*n)).cloned());
+                .extend(wanted);
         }
         self.rescheduled.notify_one();
     }
@@ -939,13 +959,7 @@ fn judge_body(
     let second_look = meta.held_hash.as_deref() == Some(hash.as_str());
     // REQ: FLT-004 (ADR-147) — a list that suddenly lost most of its lines (a truncated
     // mirror, a source mid-rewrite) waits for the source to serve the same content again.
-    if same_source
-        && meta.lines >= SHRINK_MIN_LINES
-        && lines.saturating_mul(100)
-            < meta
-                .lines
-                .saturating_mul(100 - u64::from(checks.max_shrink_percent.min(100)))
-        && !second_look
+    if same_source && shrank_too_much(meta.lines, lines, checks.max_shrink_percent) && !second_look
     {
         let why = shrink_message(meta.lines, lines, checks.max_shrink_percent);
         return Ok(Judged::Held { hash, why });
@@ -1182,6 +1196,14 @@ mod tests {
         let specs = [spec(ListSource::Path(file))];
         assert_eq!(f.refresh_one(&specs[0]).await, Outcome::Updated);
         assert_eq!(f.due(&specs, unix_now()).0, [], "not for a day");
+        // Attempted by this fetcher: not asked again.
+        f.refresh_soon(&["l".into()]);
+        assert_eq!(f.due(&specs, unix_now()).0, []);
+        // A copy from before this fetcher started, as on a node promoted again.
+        let mut old = f.meta("l");
+        old.last_attempt = Some(unix_now() - 60);
+        f.put_meta("l", old);
+        assert_eq!(f.due(&specs, unix_now()).0, [], "still not for a day");
         f.refresh_soon(&["l".into()]);
         assert_eq!(f.due(&specs, unix_now()).0.len(), 1);
         assert_eq!(f.refresh_one(&specs[0]).await, Outcome::Unchanged);
