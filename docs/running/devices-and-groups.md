@@ -388,7 +388,7 @@ name = "kids"
 networks = ["192.168.20.0/24"]
 blocked_services = ["tiktok", "roblox", "fortnite"]
 ```
-- `telltale services list` (or `GET /api/v1/services`, or the Groups page) shows every service with the domains it blocks: social networks (TikTok, Instagram, Snapchat, ...), video and music (YouTube, Netflix, Twitch, Spotify, ...), games (Roblox, Fortnite, Minecraft, Steam, Xbox, PlayStation, Discord), messaging and AI chat.
+- `GET /api/v1/services` (or the Groups page) shows every service with the domains it blocks, and `telltale services list` the built-in ones and those in your config files (not the ones made in the UI or through the API): social networks (TikTok, Instagram, Snapchat, ...), video and music (YouTube, Netflix, Twitch, Spotify, ...), games (Roblox, Fortnite, Minecraft, Steam, Xbox, PlayStation, Discord), messaging and AI chat.
 - A service blocks its domains and everything under them, for that group only. A group that uses every list still doesn't get other groups' services.
 - Blocks say which service did it: the query log shows the service, and the EDE text reads `blocked service TikTok`.
 - In the UI: **Groups → Manage groups → Edit → Blocked services**. A schedule with `block_services` takes the same IDs.
