@@ -110,7 +110,7 @@ test('api_012 the build admits one template on its own line and the entry holds 
   const ok = postbuild(holds, { [name]: JSON.stringify({ v: 1, contexts: {} }) }, listed);
   expect(ok.out).toMatch(/^template [\d.]+ KiB gzipped \(budget 64\.0 KiB\): assets\/locales\/template-1a2b3c4d\.json, outside the UI and the languages$/m);
   expect(ok.out).toContain('all languages 0.0 KiB gzipped');
-  expect(ok.out).toContain('each language at most 80.0 KiB gzipped: 0 file(s) in assets/locales/');
+  expect(ok.out).toContain('each language at most 96.0 KiB gzipped: 0 file(s) in assets/locales/');
   expect(ok.status, ok.out).toBe(0);
   // The entry chunk does not hold its name: the build's name would not follow the English.
   const unnamed = postbuild('const T = "elsewhere";', { [name]: '{}' }, listed);

@@ -25,7 +25,8 @@ export const DATA_FILES = ['contexts.json', 'glossary.json', 'manifest.json', 'n
 const OPTIONAL_FILES = ['baseline.json'];
 export const COMMON = 'common';
 export const COMMON_MAX = 40;
-export const LOCALE_BUDGET = 80 * 1024;
+// REQ: API-012 (ADR-333) — 96 KiB per language (80 before).
+export const LOCALE_BUDGET = 96 * 1024;
 export const LOCALES_BUDGET = 400 * 1024;
 /** REQ: API-012 (ADR-189) — an offered language under this completion (percent) is listed in the report. */
 export const OFFER_MIN = 80;

@@ -761,7 +761,7 @@ globs = ["ui/src/locales/**", "ui/i18n-baseline.json", "ui/tests/i18n-fixtures/*
 r = ["ui-i18n", "ui-static"]
 a = ["ui-e2e-i18n"]
 final = true
-why = "translation files and the baseline (data: no code, so no end-to-end suite; ui-static because `npm run build` enforces the per-language bundle budget, 80 KiB each and 400 KiB together)"
+why = "translation files and the baseline (data: no code, so no end-to-end suite; ui-static because `npm run build` enforces the per-language bundle budget, 96 KiB each and 400 KiB together)"
 
 [[rule]]
 id = "ui-i18n-code"

@@ -321,7 +321,7 @@ const MISTAKES: [string, string, (d: string) => void, string?][] = [
   ],
   ['literal text in a file that holds none', 'literal-text', (d) => edit(d, 'src/pages/Cache.svelte', (s) => `${s}<p>Plain words</p>\n`)],
   [
-    // Six languages of about 73 KiB each: each within its 80 KiB, together over 400.
+    // Six languages of about 73 KiB each: each within its 96 KiB, together over 400.
     'all languages over their size',
     'size',
     (d) => {

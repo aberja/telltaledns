@@ -363,7 +363,7 @@ class TestMapping(unittest.TestCase):
         self.assertIn("fuzz-targeted", ids(p, "A"))
 
     def test_the_locale_budget_step_is_required_for_a_locale_file(self):
-        # `npm run build` (in ui-static) enforces 80 KiB per language and 400 KiB together (ui/scripts/postbuild.mjs).
+        # `npm run build` (in ui-static) enforces 96 KiB per language and 400 KiB together (ui/scripts/postbuild.mjs).
         p = plan(["ui/src/locales/fr-FR.json"])
         self.assertIn("ui-static", ids(p))
         self.assertIn("ui-i18n", ids(p))

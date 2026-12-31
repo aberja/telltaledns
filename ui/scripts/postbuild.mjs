@@ -1,6 +1,6 @@
 // Precompresses dist/ for the embedded server and enforces the bundle budgets (`spec/07` §3, API-005,
 // API-012, ADR-283, ADR-309, ADR-320, ADR-326): the UI with English (everything outside `assets/locales/`) ≤ 440 KiB gzipped, each
-// language file there ≤ 80 KiB and all of them together ≤ 400 KiB. A text file is replaced by its
+// language file there ≤ 96 KiB (ADR-333) and all of them together ≤ 400 KiB. A text file is replaced by its
 // `x.gz` (when that is smaller): the binary embeds what dist/ holds, so a raw copy beside its `.gz`
 // cost about the file's gzip size again in the image (NFR-001, ADR-168). The server sends the `.gz`
 // to a browser that accepts gzip, and inflates it for any other client.
@@ -21,7 +21,7 @@ const DIST = process.argv[2] ?? new URL('../dist/', import.meta.url).pathname;
 const LOCALES = process.argv[3] ?? new URL('../src/locales/', import.meta.url).pathname;
 const EMITTED = process.argv[4] ?? new URL('../src/lib/i18n/emitted.gen.json', import.meta.url).pathname;
 const CORE = 440 * 1024;
-const LOCALE = 80 * 1024;
+const LOCALE = 96 * 1024;
 const LOCALES_TOTAL = 400 * 1024;
 const TEMPLATE = 64 * 1024;
 const TEXT = /\.(html|js|css|svg|json|txt|map)$/;
