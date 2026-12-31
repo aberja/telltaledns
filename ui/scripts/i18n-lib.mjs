@@ -10,6 +10,7 @@ import { createHash } from 'node:crypto';
 import { gzipSync, constants } from 'node:zlib';
 import ts from 'typescript';
 import { parse as parseSvelte } from 'svelte/compiler';
+import { checkHelp } from './help-lib.mjs';
 import { englishKey, hash, normalize } from '../src/lib/i18n/ident.ts';
 import { ownName } from '../src/lib/i18n/names.ts';
 import { CATEGORIES, LEFTOVER, LIMITS, merge, parse, serialize, shapeError, skeleton } from '../src/lib/i18n/pairs.ts';
@@ -757,7 +758,9 @@ function byIdentity(cat) {
  * - findings: `{ level: 'fail'|'report', rule, file, line?, msg, values? }` (catalog text only in `values`);
  * - entries: identity -> { ctx, english, note, files } for every message in the source now;
  * - shipped: tag -> { json, dir, offered, percent }: the current pairs that agree with their English, and
- *   the language's completion (`completion`).
+ *   the language's completion (`completion`);
+ * - help: tag -> { json }: the translated in-app help (`help-lib.mjs`, ADR-333), which the completion of a
+ *   language does not count.
  * `previous`: tag -> the text of that locale file one commit back, or null when it cannot be read.
  * `readme`: the path of the README whose languages line is held to `languagesLine` (a `readme-languages` FAIL).
  */
@@ -875,6 +878,9 @@ export function check(root, { previous = null, ratchets = true, readme = null } 
   // REQ: API-012 (ADR-189) — a language offered under 80 % is reported (never failed: the release decides).
   const under = Object.entries(shipped).filter(([, s]) => s.offered && s.percent < OFFER_MIN);
   add({ level: 'report', rule: 'offered-under-80', file: 'src/locales/manifest.json', msg: `offered languages under ${OFFER_MIN} %: ${under.length ? under.map(([tag, s]) => `${tag} ${s.percent}%`).join(', ') : 'none'}` });
+  // REQ: API-012 (ADR-333) — the translated in-app help: its own files, rules and budgets.
+  const help = checkHelp(root, { manifest: data.manifest, glossary: data.glossary, completion });
+  findings.push(...help.findings);
   // REQ: API-012 — the README's languages line is the one `report --readme-line` prints.
   if (readme) {
     const f = readmeFinding(readme, languagesLine(shipped));
@@ -882,7 +888,7 @@ export function check(root, { previous = null, ratchets = true, readme = null } 
   }
 
   if (ratchets) ratchetFindings(root, files, add);
-  return { findings, entries, shipped, files, data };
+  return { findings, entries, shipped, help: help.shipped, files, data };
 }
 
 /** The ratchets: literal text, Intl outside format.ts, physical CSS. A count above zero in a file that
