@@ -818,6 +818,14 @@ r = ["ui-static"]
 why = "the generated OpenAPI document (never edited by hand: the committed-file test and the UI types check it)"
 
 [[rule]]
+id = "help-text"
+globs = ["docs/help/*.json"]
+r = ["ui-i18n", "ui-static"]
+a = ["ui-e2e-i18n"]
+final = true
+why = "the in-app help and its translations (API-012, ADR-333): the UI imports topics.json, the i18n check reads each translation and `npm run build` ships them and enforces their budgets"
+
+[[rule]]
 id = "docs-generated"
 globs = ["docs/api/**", "docs/config-schema.json", "docs/v1-requirements.md"]
 why = "generated files (their tests are the [[reader]] entries)"

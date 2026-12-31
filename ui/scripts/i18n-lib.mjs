@@ -1091,6 +1091,7 @@ export function templateJson(result) {
 
 /** Writes the shipped catalogs, the URL table and the list of the files it wrote (all git-ignored;
  * postbuild allows exactly the listed files in `assets/locales/`: `{ file, tag }` for a catalog,
+ * `{ file, tag, help: true }` for its help translation (ADR-333),
  * `{ file, template: true }` for the build's one pair-file template, whose address the table file
  * exports as `TEMPLATE`, null without one). With no locale: an empty table and the template. */
 export function prebuild(root, result = check(root, { ratchets: false })) {
@@ -1104,7 +1105,17 @@ export function prebuild(root, result = check(root, { ratchets: false })) {
     mkdirSync(outDir, { recursive: true });
     writeFileSync(join(outDir, name), s.json);
     emitted.push({ file: name, tag });
-    rows.push(`  ${JSON.stringify(tag)}: { url: ${JSON.stringify(`/assets/locales/${name}`)}, dir: ${JSON.stringify(s.dir)}, offered: ${s.offered}, percent: ${s.percent} },`);
+    // REQ: API-012 (ADR-333) — the language's help translation, for every committed help file (`{}` when
+    // nothing of it can be shown): the page fetches it when its first "?" is drawn.
+    let help = '';
+    if (result.help[tag]) {
+      const { json } = result.help[tag];
+      const helpName = `help-${tag}-${createHash('sha256').update(json).digest('hex').slice(0, 8)}.json`;
+      writeFileSync(join(outDir, helpName), json);
+      emitted.push({ file: helpName, tag, help: true });
+      help = `, help: ${JSON.stringify(`/assets/locales/${helpName}`)}`;
+    }
+    rows.push(`  ${JSON.stringify(tag)}: { url: ${JSON.stringify(`/assets/locales/${name}`)}, dir: ${JSON.stringify(s.dir)}, offered: ${s.offered}, percent: ${s.percent}${help} },`);
   }
   // REQ: API-013 (ADR-190) — the pair-file template, always (it is how a first language is made).
   // Its address is a literal of the table file, which only the entry module imports, so the

@@ -2,6 +2,8 @@
 // accepts, ships and reports, the rules a help translation is held to, `sync-help` and `carry-help`. The page
 // itself is 33-help-i18n.spec.ts. Every "translation" here is made-up marker text.
 import { expect, test } from '@playwright/test';
+import { spawnSync } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -279,4 +281,75 @@ test('api_012 help the committed help translations pass, each a language of the 
   const r = run(UI);
   expect(helpFindings(r).filter((f) => f.level === 'fail')).toEqual([]);
   expect(Object.keys(r.help).sort()).toEqual(files.map((f) => f.replace(/\.json$/, '')).sort());
+});
+
+test('api_012 help prebuild writes a help file and its address for every committed help file', () => {
+  const emitted = (ui: string) => JSON.parse(readFileSync(join(ui, 'src/lib/i18n/emitted.gen.json'), 'utf8')) as { file: string; tag?: string; help?: boolean }[];
+  const table = (ui: string) => readFileSync(join(ui, 'src/lib/i18n/locales.gen.ts'), 'utf8');
+  // Nothing translated: the file is `{}`, and it has its address all the same.
+  for (const [files, shipped] of [
+    [{ qaa: {} }, {}],
+    [{ qaa: { alpha: { title: [english('alpha', 'title'), 'Qa-title'], term: [english('alpha', 'term'), ''] } } }, { alpha: { title: 'Qa-title' } }],
+    [{ qaa: '{ broken' }, {}],
+  ] as const) {
+    const { ui } = tree(files as Record<string, File | string>);
+    lib.prebuild(ui);
+    const e = emitted(ui).filter((x) => x.help);
+    expect(e).toEqual([{ file: expect.stringMatching(/^help-qaa-[0-9a-f]{8}\.json$/), tag: 'qaa', help: true }]);
+    expect(JSON.parse(readFileSync(join(ui, 'public/assets/locales', e[0].file), 'utf8'))).toEqual(shipped);
+    expect(table(ui)).toContain(`percent: 88, help: "/assets/locales/${e[0].file}" },`);
+  }
+  const none = tree();
+  lib.prebuild(none.ui);
+  expect(emitted(none.ui).filter((x) => x.help)).toEqual([]);
+  expect(table(none.ui)).not.toContain('help:');
+});
+
+/** postbuild on a scratch dist with the files of `assets/`, the emitted list, one manifest language (`qaa`)
+ * and, when given, its committed help file. */
+function postbuild(assets: Record<string, string | Buffer>, emitted: object[], committed?: File) {
+  const dir = mkdtempSync(join(tmpdir(), 'tt-i18n-help-post-'));
+  temps.push(dir);
+  mkdirSync(join(dir, 'dist/assets/locales'), { recursive: true });
+  writeFileSync(join(dir, 'dist/index.html'), '<!doctype html><script type="module" src="/assets/index-e1.js"></script>');
+  for (const [name, body] of Object.entries({ 'index-e1.js': '', ...assets })) writeFileSync(join(dir, 'dist/assets', name), body);
+  mkdirSync(join(dir, 'locales'));
+  writeFileSync(join(dir, 'locales/manifest.json'), '{"qaa": {}}');
+  mkdirSync(join(dir, 'help'));
+  if (committed) writeFileSync(join(dir, 'help/qaa.json'), JSON.stringify(committed));
+  writeFileSync(join(dir, 'emitted.json'), JSON.stringify(emitted));
+  const r = spawnSync(process.execPath, [join(UI, 'scripts/postbuild.mjs'), `${join(dir, 'dist')}/`, `${join(dir, 'locales')}/`, join(dir, 'emitted.json'), `${join(dir, 'help')}/`], { encoding: 'utf8' });
+  return { status: r.status, out: `${r.stdout}${r.stderr}` };
+}
+
+test('api_012 help the build holds help files to their own budget and keeps them out of the core', () => {
+  const catalog = { file: 'qaa-00000000.json', tag: 'qaa' };
+  const helpFile = { file: 'help-qaa-00000000.json', tag: 'qaa', help: true };
+  const listed = [catalog, helpFile];
+  const files = { 'locales/qaa-00000000.json': '{}', 'locales/help-qaa-00000000.json': '{}' };
+  const long = 'Qa a translated sentence that is long enough to be looked for';
+  const committed: File = { alpha: { title: ['An English sentence, long enough to be a probe if kept', long], term: ['Resolver', 'Resolver'] } };
+  const ok = postbuild(files, listed, committed);
+  expect(ok.status, ok.out).toBe(0);
+  expect(ok.out).toContain('each help file at most 40.0 KiB gzipped: 1 file(s) in assets/locales/');
+  expect(ok.out).toContain('all help translations 0.0 KiB gzipped (budget 200.0 KiB)');
+  // Over its budget (incompressible bytes), which is not the language's.
+  const big = postbuild({ ...files, 'locales/help-qaa-00000000.json': randomBytes(45 * 1024) }, listed, committed);
+  expect(big.status).toBe(1);
+  expect(big.out).toContain("over the 40 KiB a language's help may take");
+  expect(big.out).toContain('all languages 0.0 KiB gzipped');
+  // Listed and missing, committed and not emitted, emitted and not listed, two of one language.
+  expect(postbuild({ 'locales/qaa-00000000.json': '{}' }, listed).out).toContain('no file for the help translation help-qaa-00000000.json');
+  expect(postbuild({ 'locales/qaa-00000000.json': '{}' }, [catalog], committed).out).toContain('no help file for qaa, though docs/help/qaa.json is there');
+  expect(postbuild(files, [catalog]).out).toContain('holds the files the i18n prebuild step emitted');
+  expect(postbuild({ ...files, 'locales/help-qaa-11111111.json': '{}' }, [...listed, { ...helpFile, file: 'help-qaa-11111111.json' }]).status).toBe(1);
+  // Translated help text in the core.
+  const leaked = postbuild({ ...files, 'index-e1.js': `const t = ${JSON.stringify(long)};` }, listed, committed);
+  expect(leaked.status).toBe(1);
+  expect(leaked.out).toContain('holds text of qaa');
+});
+
+test('api_012 help the image build copies the help translations', () => {
+  const dockerfile = readFileSync(resolve(UI, '../Dockerfile'), 'utf8');
+  expect(dockerfile).toMatch(/^COPY docs\/help\/ \/docs\/help\/$/m);
 });
