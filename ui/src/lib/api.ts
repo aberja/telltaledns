@@ -457,8 +457,11 @@ export const api = {
     if (version === undefined) throw new ApiError({ status: 0, code: 'unavailable', detail: t('cannot reach the server') });
     return Number(version);
   },
-  deleteEntry: (path: EntryPath, name: string) =>
-    call<S['ConfigChange']>('DELETE', `/${path}/${encodeEntryName(path, name)}`, { headers: { 'idempotency-key': newKey() } }),
+  deleteEntry: (path: EntryPath, name: string, dryRun = false) =>
+    call<S['ConfigChange']>('DELETE', `/${path}/${encodeEntryName(path, name)}`, {
+      query: { dryRun: dryRun || undefined },
+      headers: dryRun ? {} : { 'idempotency-key': newKey() },
+    }),
   deleteRule: (id: string) =>
     call<S['ConfigChange']>('DELETE', `/rules/${encodeURIComponent(id)}`, { headers: { 'idempotency-key': newKey() } }),
   deleteClient: (name: string) =>

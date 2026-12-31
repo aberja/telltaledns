@@ -107,7 +107,7 @@
       help: t('Days: mon … sun, weekdays, weekends, daily. An end before the start runs past midnight.'),
       toText: windowText, fromText: windowsFrom },
     { key: 'lists', label: t('Lists (enable_lists)'), type: 'multi', options: listNames },
-    { key: 'services', label: t('Services (block_services)'), type: 'multi', options: services.map((s) => s.id), optionLabels: serviceLabels },
+    { key: 'services', label: t('Services (block_services)'), type: 'multi', options: services.map((s) => s.id), optionLabels: serviceLabels, verbatimLabels: true },
     { key: 'tz', label: t('Time zone'), type: 'text', placeholder: 'America/New_York', advanced: true,
       help: t('IANA time zone. Default: the node\u2019s.') },
   ]);
@@ -177,7 +177,7 @@
       help: t('Google, Bing, DuckDuckGo, Yandex, and Pixabay show only safe results; YouTube uses Restricted Mode.') },
     { key: 'youtube_restrict', label: t('YouTube restriction'), type: 'select', options: ['strict', 'moderate', 'off'], advanced: true },
     // REQ: FLT-012 (T7.9)
-    { key: 'blocked_services', label: t('Blocked services'), type: 'multi', options: services.map((s) => s.id), optionLabels: serviceLabels,
+    { key: 'blocked_services', label: t('Blocked services'), type: 'multi', options: services.map((s) => s.id), optionLabels: serviceLabels, verbatimLabels: true,
       help: t('Block a whole service (all its domains) for this group, on top of its lists.') },
     // REQ: FLT-014 (T7.20), DNS-016 (T7.21) — answer filtering and DNS64 (T8.6).
     { key: 'rebinding_protection', label: t('Rebinding protection'), type: 'bool', advanced: true,
@@ -414,7 +414,7 @@
     onchanged={load} />
   <!-- REQ: FLT-019 (ADR-331) — services of your own, and your changes to the built-in ones. -->
   <ConfigEditor bind:this={serviceEditor} kind="service" path="services" title={t('Blocked services')} noun={t('service')} help="blocked-services"
-    fields={serviceFields} keyField="id" addOnly warn={replaces} nameLabel={t('ID')} namePlaceholder="school_games"
+    fields={serviceFields} keyField="id" addOnly previewRemove warn={replaces} nameLabel={t('ID')} namePlaceholder="school_games"
     nameHelp={t("1-32 lowercase letters, digits, - or _. A built-in's ID changes that service.")}
     configuredLabel={t('Yours')} extraTab={{ id: 'builtin', label: t('Built-in'), count: builtins.length, content: builtinServices }}
     summary={serviceSummary}

@@ -19,6 +19,8 @@
     nullableLabel?: string;
     /** How `select`/`multi` options read (CLU-013: node IDs by their site or pod). */
     optionLabels?: Record<string, string>;
+    /** The labels are names as written (FLT-019: services), not words for the browser to translate. */
+    verbatimLabels?: boolean;
     placeholder?: string;
     /** The label read from the draft, where it depends on another value (Alerts: the threshold is days for one condition). */
     labelFor?: (values: Record<string, unknown>) => string;
@@ -108,6 +110,7 @@
     quiet = false,
     keyField = 'name',
     addOnly = false,
+    previewRemove = false,
     configuredLabel,
     warn,
   }: {
@@ -167,6 +170,8 @@
     keyField?: 'name' | 'id';
     /** Add refuses an identifier that already has a definition here, which saving would replace whole (FLT-019). */
     addOnly?: boolean;
+    /** Remove and Revert first show what they will do, and wait for Apply (FLT-019: domains stop being blocked). */
+    previewRemove?: boolean;
     /** The first tab's name, with `extraTab`. */
     configuredLabel?: string;
     /** A warning about the draft, announced when it appears (FLT-019: a list that replaces a built-in's). */
@@ -237,12 +242,14 @@
     tablist?.querySelector<HTMLButtonElement>(`#tab-${kind}-${ids[j]}`)?.focus();
   }
 
-  async function load() {
+  async function load(): Promise<boolean> {
     try {
       entries = (await api.configEntries(kind)).items;
       error = null;
+      return true;
     } catch (e) {
       error = e;
+      return false;
     }
   }
   // REQ: API-002 — the server leaves these kinds out of its answer for anyone below admin, so a card for one of them is not
@@ -340,8 +347,10 @@
     resetTexts();
   }
 
-  /** Edits the definition of `name`, or starts one when there is none (FLT-019: "Add domains"). */
-  export function openNamed(name: string) {
+  /** Edits the definition of `name`, or starts one when there is none (FLT-019: "Add domains").
+   *  The entries are read again first: a definition made since the page was opened is edited, not replaced. */
+  export async function openNamed(name: string) {
+    if (!(await load())) return;
     const e = entries.find((x) => x.name === name && x.source !== 'hidden');
     if (e) open(e);
     else openDraft(name, {});
@@ -391,12 +400,17 @@
     e.preventDefault();
     if (!editing) return;
     formError = null;
-    if (taken()) {
-      formError = new Error(t('{id} has a definition already: edit it instead.', { id: editing.name.trim() }));
-      return;
-    }
     busy = true;
     try {
+      // REQ: FLT-019 — "Add" looks at the definitions there are now; unread, nothing is offered to apply.
+      if (addOnly && editing.isNew && !(await load())) {
+        formError = error;
+        return;
+      }
+      if (taken()) {
+        formError = new Error(t('{id} has a definition already: edit it instead.', { id: editing.name.trim() }));
+        return;
+      }
       preview = await api.putEntry(path, editing.name.trim(), body(), true);
     } catch (err) {
       formError = err;
@@ -423,16 +437,34 @@
       busy = false;
     }
   }
+  // REQ: FLT-019 — a removal waiting for Apply, with its dry run.
+  let removing = $state<{ name: string; preview: S['ConfigChange'] } | null>(null);
   async function remove(e: S['ConfigEntry']) {
+    if (!previewRemove) return removeNow(e.name);
     busy = true;
     error = null;
+    formError = null;
     try {
-      result = await api.deleteEntry(path, e.name);
-      await load();
-      onchanged?.();
-      if (result.keepInGit) editing = { name: e.name, isNew: false, values: {} };
+      removing = { name: e.name, preview: await api.deleteEntry(path, e.name, true) };
     } catch (err) {
       error = err;
+    } finally {
+      busy = false;
+    }
+  }
+  async function removeNow(name: string) {
+    busy = true;
+    error = null;
+    formError = null;
+    try {
+      result = await api.deleteEntry(path, name);
+      removing = null;
+      await load();
+      onchanged?.();
+      if (result.keepInGit) editing = { name, isNew: false, values: {} };
+    } catch (err) {
+      if (removing) formError = err;
+      else error = err;
     } finally {
       busy = false;
     }
@@ -542,11 +574,31 @@
     </div>
   {:else if extraTab}
     <div role="tabpanel" id="tabpanel-{kind}-{extraTab.id}" aria-labelledby="tab-{kind}-{extraTab.id}" data-testid="tabpanel-{extraTab.id}">
+      {#if addOnly}<ErrorNote {error} />{/if}
       {@render extraTab.content()}
     </div>
   {/if}
   {#if caption}<p class="muted small caption">{@render caption()}</p>{/if}
 </section>
+{/if}
+
+{#snippet will(change: S['ConfigChange'])}
+  <p>
+    <T ctx="configEditor" msg={'<b>What this will do:</b> {impact}'} params={{ impact: change.impact || t('Changes the configuration as shown.') }}
+      >{#snippet b(text: string)}<b>{text}</b>{/snippet}</T
+    >
+  </p>
+  {#each change.warnings as w, i (i)}<p class="small warn-text">{w}</p>{/each}
+{/snippet}
+
+{#if removing}
+  <Drawer title={`${noun}: ${removing.name}`} onclose={() => (removing = null)}>
+    <div class="preview" data-testid="entry-preview">{@render will(removing.preview)}</div>
+    <ErrorNote error={formError} />
+    <div class="row">
+      <button type="button" class="primary" disabled={busy} onclick={() => removeNow(removing!.name)}>{t('Apply')}</button>
+    </div>
+  </Drawer>
 {/if}
 
 {#if editing}
@@ -615,7 +667,7 @@
                 <span class="multi" role="group" aria-label={label}>
                   {#each [...new Set([...(f.optionsFor?.(editing.values) ?? f.options ?? []), ...chosen])] as o (o)}
                     {@const arr = (editing.values[f.key] as string[] | undefined) ?? []}
-                    <label class="check" translate={f.optionLabels ? undefined : 'no'}
+                    <label class="check" translate={f.optionLabels && !f.verbatimLabels ? undefined : 'no'}
                       ><input
                         type="checkbox"
                         checked={arr.includes(o)}
@@ -679,12 +731,7 @@
         <ErrorNote error={formError} />
         {#if preview}
           <div class="preview" data-testid="entry-preview">
-            <p>
-              <T ctx="configEditor" msg={'<b>What this will do:</b> {impact}'} params={{ impact: preview.impact || t('Changes the configuration as shown.') }}
-                >{#snippet b(text: string)}<b>{text}</b>{/snippet}</T
-              >
-            </p>
-            {#each preview.warnings as w, i (i)}<p class="small warn-text">{w}</p>{/each}
+            {@render will(preview)}
             {#if replayable}<SimulationCard run={simulateDraft} />{/if}
           </div>
           <div class="row">

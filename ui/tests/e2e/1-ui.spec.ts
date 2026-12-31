@@ -2708,11 +2708,18 @@ test('flt_019 blocked services are edited from the UI', async () => {
   await expect(page.getByRole('checkbox', { name: 'UI games (yours)', exact: true })).toBeVisible();
   await page.keyboard.press('Escape');
 
+  // A definition made elsewhere since the page was opened is edited, not replaced.
+  const csrf = (await (await page.request.get('/api/v1/auth/status')).json()).csrfToken as string;
+  const headers = { 'x-csrf-token': csrf };
+  const elsewhere = await page.request.put('/api/v1/services/tiktok', { headers, data: { rules: ['else.ui.e2e.test'] } });
+  expect(elsewhere.status()).toBe(200);
+
   await card.getByTestId('tab-builtin').click();
   await card.getByRole('searchbox').fill('tiktok');
   const tiktok = card.getByTestId('service-row');
   await expect(tiktok).toHaveCount(1);
   await tiktok.getByRole('button', { name: 'Add domains to TikTok' }).click();
+  await expect(domains).toHaveValue('else.ui.e2e.test');
   await domains.fill('tok.ui.e2e.test');
   await check.click();
   await apply.click();
@@ -2730,9 +2737,13 @@ test('flt_019 blocked services are edited from the UI', async () => {
   await expect(tiktok).toContainText('replaced by yours');
 
   await card.getByTestId('tab-configured').click();
+  // Remove says what stops being blocked and waits for Apply.
   for (const id of ['tiktok', 'ui-games']) {
     const row = card.getByTestId('entry-row').filter({ hasText: id });
     await row.getByRole('button', { name: 'Remove' }).click();
+    await expect(page.getByTestId('entry-preview')).toContainText('no longer blocked');
+    await expect(row).toHaveCount(1);
+    await apply.click();
     await expect(row).toHaveCount(0);
   }
 });
