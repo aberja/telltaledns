@@ -2952,6 +2952,10 @@
             "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*$"
           }
         },
+        "use_proxy": {
+          "description": "Reach this provider through the node's `[outbound] proxy` (the one in force on this node:\nits file's, one saved in the web UI, or the cluster primary's; a change applies without a\nrestart). The `issuer` must be `https://`, and no `http://` endpoint is asked through the\nproxy. With no proxy set the provider is reached directly. Default `false`: directly,\nwhatever the proxy is. Each node people sign in at needs its own setting.",
+          "type": "boolean"
+        },
         "username_claim": {
           "description": "Claim that becomes the TelltaleDNS username (dotted paths reach into objects).\nDefault `preferred_username`; falls back to `email`, then `sub`.",
           "type": "string",
@@ -3032,7 +3036,7 @@
       "additionalProperties": false
     },
     "OutboundConfig": {
-      "description": "`[outbound]` (REQ: OPS-004, FLT-004, ADR-240) — the connections this node makes to fetch\nthings: its channel's release index and URL blocklists. DNS upstreams have their own proxy\nsetting (`[[upstream]] proxy`).",
+      "description": "`[outbound]` (REQ: OPS-004, FLT-004, ADR-240, ADR-332) — the connections this node makes to\nfetch things: its channel's release index and URL blocklists, `telltale self-update`, and the\nsign-in providers that set `use_proxy`. DNS upstreams have their own proxy setting\n(`[[upstream]] proxy`).",
       "type": "object",
       "properties": {
         "keep_cluster_proxy": {
@@ -3047,7 +3051,7 @@
           "type": "boolean"
         },
         "proxy": {
-          "description": "Send outbound HTTP fetches through this proxy:\n`http://[user:password@]host:port` (HTTP CONNECT) or\n`socks5://[user:password@]host:port` (SOCKS5; `socks5h` is an alias). The host is an IP\naddress or a DNS name; the port is required. Credentials are sent verbatim (not\npercent-decoded) and are never logged, shown in the UI, or included in a support package.\nOmitted: a direct connection. Covers the update check (and Check now) and URL list\ndownloads, redirects included, and updates on reload without a restart. `http://` proxies\ntunnel via `CONNECT`, so `https://` list URLs are recommended (or the proxy must permit\n`CONNECT` on the target port).",
+          "description": "Send outbound HTTP fetches through this proxy:\n`http://[user:password@]host:port` (HTTP CONNECT) or\n`socks5://[user:password@]host:port` (SOCKS5; `socks5h` is an alias). The host is an IP\naddress or a DNS name; the port is required. Credentials are sent verbatim (not\npercent-decoded) and are never logged, shown in the UI, or included in a support package.\nOmitted: a direct connection. Covers the update check (and Check now) and URL list\ndownloads, redirects included, sinks and sign-in providers with `use_proxy`, and updates\non reload without a restart. `http://` proxies tunnel via `CONNECT`, so `https://` list\nURLs are recommended (or the proxy must permit `CONNECT` on the target port).\n`telltale self-update` and the cluster's update service take this key from the node's\nconfiguration file only, not a proxy saved in the web UI or sent by a cluster primary;\nrun as root, they take it only from a file, and folders above it, that root alone can\nwrite.",
           "type": [
             "string",
             "null"

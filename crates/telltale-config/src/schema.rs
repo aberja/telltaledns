@@ -2581,9 +2581,10 @@ impl Default for UpdatesConfig {
     }
 }
 
-/// `[outbound]` (REQ: OPS-004, FLT-004, ADR-240) — the connections this node makes to fetch
-/// things: its channel's release index and URL blocklists. DNS upstreams have their own proxy
-/// setting (`[[upstream]] proxy`).
+/// `[outbound]` (REQ: OPS-004, FLT-004, ADR-240, ADR-332) — the connections this node makes to
+/// fetch things: its channel's release index and URL blocklists, `telltale self-update`, and the
+/// sign-in providers that set `use_proxy`. DNS upstreams have their own proxy setting
+/// (`[[upstream]] proxy`).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields, default)]
 pub struct OutboundConfig {
@@ -2593,9 +2594,13 @@ pub struct OutboundConfig {
     /// address or a DNS name; the port is required. Credentials are sent verbatim (not
     /// percent-decoded) and are never logged, shown in the UI, or included in a support package.
     /// Omitted: a direct connection. Covers the update check (and Check now) and URL list
-    /// downloads, redirects included, and updates on reload without a restart. `http://` proxies
-    /// tunnel via `CONNECT`, so `https://` list URLs are recommended (or the proxy must permit
-    /// `CONNECT` on the target port).
+    /// downloads, redirects included, sinks and sign-in providers with `use_proxy`, and updates
+    /// on reload without a restart. `http://` proxies tunnel via `CONNECT`, so `https://` list
+    /// URLs are recommended (or the proxy must permit `CONNECT` on the target port).
+    /// `telltale self-update` and the cluster's update service take this key from the node's
+    /// configuration file only, not a proxy saved in the web UI or sent by a cluster primary;
+    /// run as root, they take it only from a file, and folders above it, that root alone can
+    /// write.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub proxy: Option<SafeString>,
     /// REQ: CLU-006, CLU-010 (ADR-317) — keep this `[outbound]` section on this node, like
@@ -3471,6 +3476,13 @@ pub struct OidcProvider {
     /// Refuse users whose provider says their email isn't verified.
     #[serde(default)]
     pub require_verified_email: bool,
+    /// Reach this provider through the node's `[outbound] proxy` (the one in force on this node:
+    /// its file's, one saved in the web UI, or the cluster primary's; a change applies without a
+    /// restart). The `issuer` must be `https://`, and no `http://` endpoint is asked through the
+    /// proxy. With no proxy set the provider is reached directly. Default `false`: directly,
+    /// whatever the proxy is. Each node people sign in at needs its own setting.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub use_proxy: bool,
 }
 
 /// Users in `group` get `role`.

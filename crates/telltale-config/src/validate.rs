@@ -77,6 +77,7 @@ pub(crate) fn validate(cfg: &Config, errors: &mut Vec<ConfigError>, files: bool)
     upstream_check(cfg, &mut r);
     sinks(cfg, &mut r);
     outbound(cfg, &mut r);
+    oidc_proxy(cfg, &mut r);
     routers(cfg, &mut r);
     rewrites(cfg, &mut r);
     zones(cfg, &mut r);
@@ -885,6 +886,28 @@ fn outbound(cfg: &Config, r: &mut Report<'_>) {
             "outbound.keep_cluster_proxy",
             "only with `node_only = true`",
         );
+    }
+}
+
+/// REQ: API-004, OPS-004 (ADR-332) — a provider reached through the proxy is reached over HTTPS
+/// only; and it says so when these files set no proxy (one may still come from the web UI or the
+/// cluster primary).
+fn oidc_proxy(cfg: &Config, r: &mut Report<'_>) {
+    for (n, p) in cfg.auth.oidc.provider.iter().enumerate() {
+        if !p.use_proxy {
+            continue;
+        }
+        if !p.issuer.as_str().starts_with("https://") {
+            r.err(
+                format!("auth.oidc.provider[{n}].issuer"),
+                "must be an https:// URL with use_proxy = true",
+            );
+        }
+        if cfg.outbound.proxy.is_none() {
+            r.warn(format!(
+                "auth.oidc.provider[{n}].use_proxy: no proxy in these files ([outbound] proxy): one saved in the web UI or sent by the cluster primary applies; with none, the provider is reached directly"
+            ));
+        }
     }
 }
 
