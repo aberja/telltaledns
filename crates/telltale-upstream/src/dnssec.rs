@@ -3537,12 +3537,43 @@ fn is_transport(e: &NetError) -> bool {
     }
 }
 
-/// The weakest proof among the records that answer the question.
+/// REQ: DNS-011 (RFC 4035 §5.3.3, RFC 6840 §5.4 and §5.11; ADR-334) — `r`, a record of `section`,
+/// is a signature that says nothing about the answer: the validation library didn't use it (it
+/// marks only the one signature it proved a record set with; `r` is left indeterminate), and the
+/// record set `r` covers, by owner and type, is in `section`, every record of it secure, beside
+/// another signature of it that is secure. A zone that signs with more than one key or algorithm
+/// sends such signatures with every record set. False for every other record: a signature of a
+/// record set that isn't secure (insecure included), of one that isn't there, of one without a
+/// secure signature, and one marked anything but indeterminate.
+fn spare_signature(r: &Record, section: &[Record]) -> bool {
+    let RData::DNSSEC(DNSSECRData::RRSIG(s)) = &r.data else {
+        return false;
+    };
+    let covered = s.input().type_covered;
+    if r.proof != Proof::Indeterminate || covered == RecordType::RRSIG {
+        return false;
+    }
+    let (mut records, mut verified) = (false, false);
+    for o in section.iter().filter(|o| o.name == r.name) {
+        if o.record_type() == covered {
+            if o.proof != Proof::Secure {
+                return false;
+            }
+            records = true;
+        } else {
+            verified |= o.proof == Proof::Secure && rrsig_covers(o, covered);
+        }
+    }
+    records && verified
+}
+
+/// The weakest proof among the records that answer the question, spare signatures left out
+/// ([`spare_signature`]).
 fn verdict(m: &Message) -> Verdict {
-    let records: Vec<_> = if m.answers.is_empty() {
-        m.authorities.iter().collect()
+    let records = if m.answers.is_empty() {
+        &m.authorities
     } else {
-        m.answers.iter().collect()
+        &m.answers
     };
     if records.is_empty() {
         // An empty NOERROR/NXDOMAIN with nothing to prove anything: can't be secure.
@@ -3553,7 +3584,7 @@ fn verdict(m: &Message) -> Verdict {
         };
     }
     let mut worst = Verdict::Secure;
-    for r in records {
+    for r in records.iter().filter(|r| !spare_signature(r, records)) {
         let v = match r.proof {
             Proof::Secure => Verdict::Secure,
             Proof::Insecure => Verdict::Insecure,
@@ -5541,6 +5572,123 @@ mod tests {
             Verdict::Insecure,
             "nothing to prove anything with"
         );
+    }
+
+    /// REQ: DNS-011 (RFC 6840 §5.4; ADR-334) — a signature the validator didn't use is left out of
+    /// the verdict only beside the record set it covers, proven secure with another signature of
+    /// its own. Everywhere else it counts as before, so the answer isn't secure or insecure.
+    #[test]
+    #[allow(clippy::too_many_lines)]
+    fn dns_011_a_spare_signature_is_left_out_only_beside_a_proven_record_set() {
+        use hickory_net::proto::dnssec::Algorithm;
+        use hickory_net::proto::dnssec::rdata::{RRSIG, SigInput};
+        use hickory_net::proto::rr::SerialNumber;
+        use {Proof as P, Verdict as V};
+        let sig = |owner: &str, covered: RecordType, proof: Proof| {
+            let input = SigInput {
+                type_covered: covered,
+                algorithm: Algorithm::ED25519,
+                num_labels: 2,
+                original_ttl: 300,
+                sig_expiration: SerialNumber::new(2),
+                sig_inception: SerialNumber::new(1),
+                key_tag: 1,
+                signer_name: Name::from_ascii("com.").unwrap(),
+            };
+            let data = DNSSECRData::RRSIG(RRSIG::from_sig(input, vec![0]));
+            rec(owner, RData::DNSSEC(data), proof)
+        };
+        let used = |p| sig("example.com.", RecordType::A, p);
+        let spare = || sig("example.com.", RecordType::A, P::Indeterminate);
+        let cases = [
+            (
+                "secure set, one spare",
+                vec![a(P::Secure), used(P::Secure), spare()],
+                V::Secure,
+            ),
+            (
+                "two spares, before the used one, another spelling of the owner",
+                vec![
+                    sig("EXAMPLE.com.", RecordType::A, P::Indeterminate),
+                    spare(),
+                    a(P::Secure),
+                    used(P::Secure),
+                ],
+                V::Secure,
+            ),
+            (
+                "no signature of the set is verified",
+                vec![a(P::Secure), spare(), spare()],
+                V::Indeterminate,
+            ),
+            (
+                "the set is insecure",
+                vec![a(P::Insecure), used(P::Insecure), spare()],
+                V::Indeterminate,
+            ),
+            (
+                "the set is bogus",
+                vec![a(P::Bogus), used(P::Secure), spare()],
+                V::Bogus,
+            ),
+            (
+                "one record of the set isn't proven",
+                vec![a(P::Secure), a(P::Indeterminate), used(P::Secure), spare()],
+                V::Indeterminate,
+            ),
+            (
+                "a signature of a type that isn't there",
+                vec![
+                    a(P::Secure),
+                    used(P::Secure),
+                    sig("example.com.", RecordType::TXT, P::Indeterminate),
+                ],
+                V::Indeterminate,
+            ),
+            (
+                "a signature of another owner",
+                vec![
+                    a(P::Secure),
+                    used(P::Secure),
+                    sig("www.example.com.", RecordType::A, P::Indeterminate),
+                ],
+                V::Indeterminate,
+            ),
+            (
+                "a signature marked bogus",
+                vec![
+                    a(P::Secure),
+                    used(P::Secure),
+                    sig("example.com.", RecordType::A, P::Bogus),
+                ],
+                V::Bogus,
+            ),
+            (
+                "a signature of signatures",
+                vec![
+                    a(P::Secure),
+                    used(P::Secure),
+                    sig("example.com.", RecordType::RRSIG, P::Indeterminate),
+                ],
+                V::Indeterminate,
+            ),
+            (
+                "signatures alone",
+                vec![used(P::Secure), spare()],
+                V::Indeterminate,
+            ),
+        ];
+        let (mut got, mut want) = (Vec::new(), Vec::new());
+        for (what, records, verdict_wanted) in cases {
+            // As the answer section, and as the authority section of a denial.
+            let mut answer = Message::response(1, OpCode::Query);
+            answer.answers.clone_from(&records);
+            let mut denial = Message::response(2, OpCode::Query);
+            denial.authorities = records;
+            got.push((what, verdict(&answer), verdict(&denial)));
+            want.push((what, verdict_wanted, verdict_wanted));
+        }
+        assert_eq!(got, want);
     }
 
     // REQ: DNS-011 — the validator's record sets come back in any order; the answer is

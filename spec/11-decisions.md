@@ -2082,7 +2082,7 @@ REQ: FLT-006, OBS-025, OBS-031, CLU-002. Implemented in `telltale_policy::MacTab
 
 **Consequences:**
 - These answers validate: with AD where every link is secure, without it where one is in a zone proven unsigned; in `permissive` mode they're no longer logged as bogus. A wildcard's answer in a zone signed with NSEC whose NSEC doesn't show that the next closer name is absent is bogus (SERVFAIL with EDE 6 in `validate`).
-- A record set with a second signature that isn't verified (an algorithm or key rollover, several signers) is indeterminate (served without AD), as any answer with such a signature is: the wildcard rule leaves that signature out, so a wildcard answer with one and with its proof is indeterminate, not bogus; link by link, a link with one is indeterminate, so the answer stays bogus. Answers that stay bogus: a chain through a DNAME (only CNAMEs are followed); a link that reaches the library's depth limit, which ends bogus here and not indeterminate as it does for the question itself.
+- (Changed by ADR-334: an unused signature beside a proven record set no longer counts.) A record set with a second signature that isn't verified (an algorithm or key rollover, several signers) is indeterminate (served without AD), as any answer with such a signature is: the wildcard rule leaves that signature out, so a wildcard answer with one and with its proof is indeterminate, not bogus; link by link, a link with one is indeterminate, so the answer stays bogus. Answers that stay bogus: a chain through a DNAME (only CNAMEs are followed); a link that reaches the library's depth limit, which ends bogus here and not indeterminate as it does for the question itself.
 - A wildcard CNAME at the question name is checked as its own record set when the library didn't refuse the answer and the CNAME is the answer's only record made from a wildcard: secure in one lookup (not for a NODATA behind it). Otherwise (after a refusal, with another record made from a wildcard in the chain, or when the chain doesn't end in a record of the question's type) it is validated link by link, each link for its own question: that costs the walk's lookups, ends bogus while its 4 slots are busy, and isn't tried again for a minute after a link failed. An answer to a question for ANY or RRSIG made from a wildcard in a zone signed with NSEC doesn't meet the rule (it isn't the question's one record set) and is bogus.
 - Cost: nothing on cache hits; the wildcard check reads only the answer it checks, and an answer it marks bogus costs what any bogus answer does (ADR-098's proof with its lookups and a proof slot; link by link, up to two validating lookups per link, 16 at most, and the unsigned-zone proof for a link that needs one), all within the deadline.
 - If the library proves the denial for the chain's last name, link-by-link validation applies less often (it runs only after a refusal or a bogus verdict); the wildcard rule keeps checking every wildcard answer in a zone signed with NSEC.
@@ -7543,5 +7543,34 @@ REQ: FLT-005, FLT-006, API-010, API-014, API-018.
 - *Patch the validation library:* a fork to carry.
 
 **Consequences:** such names resolve as insecure (no AD), or as the NXDOMAIN their servers give. Still refused, with a negative trust anchor as the way out: under an NSEC3 Opt-Out parent with no record of the name; where the delegated servers answer nothing to NS and SOA questions and the validation runs out of time first; and where their SOA answer is signed (a signed copy of the parent zone). A name proven this way is remembered, and names below it aren't validated for up to 15 minutes (ADR-098's trade-off).
+
+REQ: DNS-011, NFR-004.
+
+## ADR-334 — A signature the validator didn't use doesn't count against a record set it has proven secure (Proposed)
+
+**Context:** DNS-011; GitHub issue #265, second report. A zone may sign every record set with several keys or algorithms (`evd.nl`: three, of algorithms 8 and 13). The validation library verifies them until one holds and marks only that one; the others stay indeterminate. Our verdict was the weakest proof of every record, signatures included, so every answer of such a zone was indeterminate (served without AD). Link-by-link validation (ADR-188) takes only secure or insecure links, so a signed CNAME to a name without the type, or without a name at all, was SERVFAIL (`www.evd.nl`): the library refuses that answer in one piece, and the walk that corrects it failed. RFC 6840 §5.4 and §5.11 ask a validator to accept a record set that any one path proves, and not to require all signatures to verify.
+
+**Decision:** when the verdict of an answer (or of a denial's authority section, or of a DS answer in the unsigned-zone proof) is taken, a signature is left out only when all of this holds:
+1. the library left it indeterminate (it was not used, and nothing marked it since);
+2. the record set it covers, by owner name and type, is in the same section, and every record of it is secure;
+3. another signature of that record set in the section is secure.
+
+Every other record counts as before. So a signature of a set that is bogus, indeterminate or insecure, of a set that isn't there (another owner or type), or without a verified signature beside it, still keeps the answer from being secure or insecure; and an answer marked bogus by the wildcard rules (ADR-188, ADR-195) stays bogus. No record is added to or removed from an answer.
+
+**Why nothing is gained by an attacker:** the records that are served with AD are those the library verified, as before. A signature isn't data a resolver authenticates: one added on the path to a proven set is now passed on to clients that set DO beside the verified one (before, its presence withheld AD), and a client that validates checks it itself. The wildcard and denial rules read secure signatures only.
+
+**Consequences:**
+- Answers of such zones are secure with AD, are counted as secure, and teach the NSEC ranges of RFC 8198 where the zone uses NSEC (an answer synthesized from them carries the verified signature of each set only).
+- An unsigned-zone proof now succeeds under a parent that signs this way.
+- A wildcard answer with a second, unverified signature and its proof is secure (ADR-188 served it indeterminate).
+- Not changed: in a signed zone delegated without a DS (nothing in it can be verified from the root), an answer with several signatures per set is indeterminate, where one with a single signature is insecure. Both are served without AD; a link of a CNAME chain in such a zone, when the chain has to be validated link by link, stays bogus. Leaving signatures out there would turn an undecided answer into an insecure one; a separate decision.
+- Cost: on cache misses with validation on only; for each unused signature, one pass over its section.
+
+**Alternatives considered:**
+- *Leave out every indeterminate signature:* simpler, but a signature of nothing proven would no longer count.
+- *Remove unused signatures from the served answer:* a client that validates may support only the other algorithm (RFC 6840 §5.11).
+- *Patch the validation library to mark them:* a fork to carry.
+
+**Verification:** unit `dns_011_a_spare_signature_is_left_out_only_beside_a_proven_record_set`; offline (`tests/dnssec_multisig.rs`, NSEC and NSEC3, forwarded and `recursive://`): `dns_011_multisig_answers_are_secure`, `dns_011_multisig_one_verified_signature_is_enough`, `dns_011_multisig_unproven_sets_stay_bogus`, `dns_011_multisig_a_signature_of_no_record_set_gets_no_ad`; `dns_011_offline_wildcard_answer_with_a_second_signature_is_secure`.
 
 REQ: DNS-011, NFR-004.
