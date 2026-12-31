@@ -12,7 +12,7 @@
 [![Dependabot](https://img.shields.io/badge/dependabot-enabled-025e8c?logo=dependabot)](https://github.com/paimonsoror/telltaledns/pulls?q=is%3Apr+author%3Aapp%2Fdependabot)
 
 <!-- languages:begin -->
-**Languages:** web UI in English, Français (99%), Русский (88%) and 简体中文 (81%) · installer in English and 简体中文 · [help translate](https://paimonsoror.github.io/telltaledns/dev-languages.html)
+**Languages:** web UI in English, Français (99%), Русский (88%) and 简体中文 (82%) · installer in English and 简体中文 · [help translate](https://paimonsoror.github.io/telltaledns/dev-languages.html)
 <!-- languages:end -->
 
 **See every question. Answer on your terms.**
@@ -48,7 +48,7 @@ Give everyone who runs a home or small network an honest, real-time view of what
 - **One cluster, many places.** A Pi and Kubernetes nodes share one config and one management plane. A witness lets a replica take over automatically, and the config can live in Git. Changes can reach a few canary nodes first and roll back by themselves if those start failing, and maintenance mode takes a node out of service without dropped queries or false alarms.
 - **Private by design.** Privacy levels decide how much of each query is kept, from everything to counters only, and every change lands in an audit log.
 - **Ready for agents.** A documented REST API with OpenAPI, `telltale ctl` for the shell, and MCP tools with plans and approval for AI agents.
-- **Small and fast.** One static binary in an image of about 16 MiB compressed, for amd64, arm64, and 32-bit Pi OS (15.4 to 16.2 MiB by architecture; the build fails above 17.00 MiB). In the October 2026 measurements of the shipped build it idled at 13.7 MiB 40 seconds after start and 16.1 MiB after 3 minutes (not measured again on 0.13), held a million blocked names in 60 MiB, and sent 99.999 % of cached and blocked answers within 250 µs of the query arriving, under load from another machine ([measurements and dates](docs/v1-gate.md)).
+- **Small and fast.** One static binary in an image of about 16 MiB compressed, for amd64, arm64, and 32-bit Pi OS (15.4 to 16.2 MiB by architecture; the build fails above 17.50 MiB). In the October 2026 measurements of the shipped build it idled at 13.7 MiB 40 seconds after start and 16.1 MiB after 3 minutes (not measured again on 0.13), held a million blocked names in 60 MiB, and sent 99.999 % of cached and blocked answers within 250 µs of the query arriving, under load from another machine ([measurements and dates](docs/v1-gate.md)).
 - **Verifiable.** Images are signed with cosign, each release binary carries its dependency list and an SBOM, and two builds of the same commit are identical ([how to check](docs/running/install-and-operate.md#versions-and-updates)).
 
 ## Quick start

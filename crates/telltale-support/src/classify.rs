@@ -136,6 +136,7 @@ const TABLE: &[(&str, Class)] = &[
     ("kubernetes.map[].namespace", Name(C::Namespace)),
     ("kubernetes.namespaces[]", Name(C::Namespace)),
     ("list[].max_bytes", Plain),
+    ("list[].mirrors[]", Url),
     ("list[].name", Plain),
     ("list[].path", Scan),
     ("list[].rules[]", Free),

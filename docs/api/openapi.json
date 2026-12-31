@@ -7586,7 +7586,7 @@
           "config"
         ],
         "summary": "Add or change a filter list (ADR-069).",
-        "description": "The body has the same fields as `[[list]]` in `telltale.toml` (the name comes from the path),\ne.g. `{\"url\": \"https://example.com/hosts.txt\"}`. A name the config files use is overridden: this definition replaces theirs\nuntil it's deleted again (`GET /api/v1/config/overrides` lists such changes). The whole\nconfiguration is checked before anything is stored. On a node whose configuration comes from\nGit, the response's `toml` says what to add to the repository to keep the change. A list read\nfrom a local file (`path`) is added, or pointed at another file, only by an administrator (an\nadmin's sign-in or API token; no agent token); the operator role covers URL lists, inline\nrules, a file list's other settings, and deleting any list (ADR-180).",
+        "description": "The body has the same fields as `[[list]]` in `telltale.toml` (the name comes from the path),\ne.g. `{\"url\": \"https://example.com/hosts.txt\"}`. A name the config files use is overridden: this definition replaces theirs\nuntil it's deleted again (`GET /api/v1/config/overrides` lists such changes). The whole\nconfiguration is checked before anything is stored. On a node whose configuration comes from\nGit, the response's `toml` says what to add to the repository to keep the change. A list read\nfrom a local file (`path`) is added, or pointed at another file, only by an administrator (an\nadmin's sign-in or API token; no agent token); the operator role covers URL lists, inline\nrules, a file list's other settings, and deleting any list (ADR-180).\n\n`mirrors` (with a `url`): other `https://` addresses of the same list, tried in order when `url`\nfails. Left out, a list TelltaleDNS knows gets the built-in mirrors; `[]` turns\nthat off for this list.",
         "operationId": "put_list",
         "parameters": [
           {
@@ -23633,6 +23633,20 @@
                   "format": "int64",
                   "minimum": 0
                 },
+                "mirrors": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "description": "REQ: FLT-020 — the addresses tried, in order, when the list's `url` fails."
+                },
+                "mirrorsFrom": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "Where `mirrors` come from: `known` (the built-in table) or `configured` (the list's own\n`mirrors`). Absent for a list without any."
+                },
                 "mode": {
                   "type": "string",
                   "description": "REQ: OBS-018 — `enforce`, or `shadow` (compiled, never blocks; its would-be blocks are\nat `GET /analytics/shadow-lists`)."
@@ -23647,11 +23661,31 @@
                   },
                   "description": "Lists it shares names with, most shared first."
                 },
+                "publishedUnixSeconds": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "format": "int64",
+                  "description": "When the copy in use says it was published (its header).",
+                  "minimum": 0
+                },
                 "regexSkipped": {
                   "type": "integer",
                   "format": "int64",
                   "description": "REQ: FLT-003 (review 02-08) — regex rules this list ships that the active snapshot\nleaves out: over `[filter] max_regexes`, too large for the matcher, or not valid.",
                   "minimum": 0
+                },
+                "servedFrom": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/ListServedFrom",
+                      "description": "Which address the copy in use came from, for a list with more than one."
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
                 },
                 "source": {
                   "type": "string",
@@ -25318,6 +25352,20 @@
             "format": "int64",
             "minimum": 0
           },
+          "mirrors": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "REQ: FLT-020 — the addresses tried, in order, when the list's `url` fails."
+          },
+          "mirrorsFrom": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Where `mirrors` come from: `known` (the built-in table) or `configured` (the list's own\n`mirrors`). Absent for a list without any."
+          },
           "mode": {
             "type": "string",
             "description": "REQ: OBS-018 — `enforce`, or `shadow` (compiled, never blocks; its would-be blocks are\nat `GET /analytics/shadow-lists`)."
@@ -25332,11 +25380,31 @@
             },
             "description": "Lists it shares names with, most shared first."
           },
+          "publishedUnixSeconds": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "When the copy in use says it was published (its header).",
+            "minimum": 0
+          },
           "regexSkipped": {
             "type": "integer",
             "format": "int64",
             "description": "REQ: FLT-003 (review 02-08) — regex rules this list ships that the active snapshot\nleaves out: over `[filter] max_regexes`, too large for the matcher, or not valid.",
             "minimum": 0
+          },
+          "servedFrom": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ListServedFrom",
+                "description": "Which address the copy in use came from, for a list with more than one."
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "source": {
             "type": "string",
@@ -25454,6 +25522,17 @@
             "description": "Check: the rules the compiler would use.",
             "minimum": 0
           },
+          "servedFrom": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ListServedFrom",
+                "description": "REQ: FLT-020 — Refresh, for a list with more than one address: where the stored copy\ncame from."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "state": {
             "type": [
               "string",
@@ -25517,6 +25596,45 @@
           },
           "url": {
             "type": "string"
+          }
+        }
+      },
+      "ListServedFrom": {
+        "type": "object",
+        "description": "REQ: FLT-020 — the address that supplied the copy of a list in use.",
+        "required": [
+          "role",
+          "host",
+          "fallback"
+        ],
+        "properties": {
+          "addressError": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why `url` didn't give the list, the last time another address answered. An agent gets\nit without the text of any line."
+          },
+          "fallback": {
+            "type": "boolean",
+            "description": "It isn't the list's `url`: the copy was fetched there because `url` didn't give it."
+          },
+          "host": {
+            "type": "string",
+            "description": "The host of that address, never more of it."
+          },
+          "role": {
+            "type": "string",
+            "description": "`primary` (where the list's author publishes first; also any address TelltaleDNS knows\nnothing about) or `mirror`. The list's own `url` can be a mirror."
+          },
+          "sinceUnixSeconds": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "For a fallback: since when the copy has come from other addresses than `url`.",
+            "minimum": 0
           }
         }
       },

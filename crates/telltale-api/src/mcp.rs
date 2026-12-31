@@ -438,7 +438,7 @@ pub fn tools() -> Vec<Tool> {
         },
         Tool {
             name: "list_effectiveness",
-            description: "Read-only. Filter lists: size, last update, errors, hits since start, unique names (only that list has them), and which lists overlap. Find dead, failing, or redundant lists. Lists come by name, `total` of them; when an answer has `nextCursor`, call again with it as `cursor` until it has none. A list whose overlaps don't fit an answer says how many it left out (`overlapOmitted`). With `name`: that list alone with every overlap (`overlapTotal`, by the other list's name), each also with the other list's `entries`, so names / entries says how much of either is mentioned by the other; here `limit` and `cursor` page the overlaps. An overlap counts names that both lists mention at the same scope (exact, the name and its subdomains, or subdomains only), in block rules and @@ exceptions alike, whatever the lists' kind and mode: it is not what the other list blocks. Each share has the other list's `kind` and `mode`; a share with an allow or shadow list, or of names the other list excepts, is not coverage. A name the other list covers only through a parent domain isn't counted, so between block lists without exceptions it understates. Regex and modifier rules are never counted (they are in `entries`). Blocked services' own lists (svc-...) overlap too and have no row, so no `kind`, `mode` or `entries`. Which groups use a list is in get_config, so look before dropping one.",
+            description: "Read-only. Filter lists: size, last update, errors, hits since start, unique names (only that list has them), and which lists overlap. Find dead, failing, or redundant lists. A list published in more than one place says `mirrors` and, once it has a copy, `servedFrom`: `role` primary or mirror, the `host`, and `fallback` when `url` didn't give it (`addressError` says why). Lists come by name, `total` of them; when an answer has `nextCursor`, call again with it as `cursor` until it has none. A list whose overlaps don't fit an answer says how many it left out (`overlapOmitted`). With `name`: that list alone with every overlap (`overlapTotal`, by the other list's name), each also with the other list's `entries`, so names / entries says how much of either is mentioned by the other; here `limit` and `cursor` page the overlaps. An overlap counts names that both lists mention at the same scope (exact, the name and its subdomains, or subdomains only), in block rules and @@ exceptions alike, whatever the lists' kind and mode: it is not what the other list blocks. Each share has the other list's `kind` and `mode`; a share with an allow or shadow list, or of names the other list excepts, is not coverage. A name the other list covers only through a parent domain isn't counted, so between block lists without exceptions it understates. Regex and modifier rules are never counted (they are in `entries`). Blocked services' own lists (svc-...) overlap too and have no row, so no `kind`, `mode` or `entries`. Which groups use a list is in get_config, so look before dropping one.",
             input_schema: || {
                 json!({"type": "object", "properties": {
                 "name": {"type": "string", "description": "One list, with all its overlaps."},
@@ -1505,6 +1505,7 @@ pub fn write_tools() -> Vec<WriteTool> {
                 json!({"type": "object", "properties": {
                 "name": {"type": "string", "description": "An ID: lowercase letters, digits, - and _."},
                 "url": {"type": "string", "description": "Where to download it (https)."},
+                "mirrors": {"type": "array", "items": {"type": "string"}, "maxItems": 4, "description": "Other https addresses of the same list, tried when url fails. Leave out for TelltaleDNS's own mirrors (HaGeZi's lists); [] for none."},
                 "rules": {"type": "array", "items": {"type": "string"}, "description": "Or inline rules, one per item."},
                 "kind": {"type": "string", "enum": ["block", "allow"], "description": "Default block."},
                 "enabled": {"type": "boolean", "description": "Default true."},
@@ -1519,6 +1520,7 @@ pub fn write_tools() -> Vec<WriteTool> {
                     a,
                     &[
                         ("url", "url"),
+                        ("mirrors", "mirrors"),
                         ("rules", "rules"),
                         ("kind", "kind"),
                         ("enabled", "enabled"),
@@ -1528,10 +1530,24 @@ pub fn write_tools() -> Vec<WriteTool> {
                     return Err("give `url` or `rules`".into());
                 }
                 // REQ: API-002, FLT-004 (ADR-261) — as the forward's summary, above.
-                let from = s(a, "url").map_or_else(
+                let mut from = s(a, "url").map_or_else(
                     || "inline rules".into(),
                     |u| crate::secret_fields::hide_url_credentials(&u),
                 );
+                // REQ: FLT-020 — a mirror changes what gets blocked as `url` does.
+                if let Some(m) = a.get("mirrors").and_then(Value::as_array) {
+                    let m: Vec<String> = m
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .map(crate::secret_fields::hide_url_credentials)
+                        .collect();
+                    let m = if m.is_empty() {
+                        "none".to_owned()
+                    } else {
+                        m.join(", ")
+                    };
+                    from = format!("{from}; mirrors: {m}");
+                }
                 Ok(Write {
                     method: "PUT",
                     path: format!("/api/v1/lists/{}", enc(&name)),

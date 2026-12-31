@@ -6,6 +6,7 @@
 //! actually changed. Nothing here touches the query path.
 
 mod http;
+mod mirror;
 mod proxy;
 mod store;
 
@@ -23,6 +24,10 @@ pub use self::http::{
     BodyStream, Client, Conditional, FailedAt, HttpError, Resolve, Response, SystemResolver,
     is_link_local_or_metadata,
 };
+pub use self::mirror::{
+    Fallback, ListAddresses, MirrorTable, Origin, Served, check_built_in_copy, host_of, served,
+};
+use self::mirror::{LAG_SECS, judge_copy, publication};
 pub use self::proxy::{Proxy, ProxyFailure};
 pub use self::store::{ListMeta, Store, content_hash, count_lines};
 
@@ -62,12 +67,21 @@ pub struct ListSpec {
     /// Disabled in the configuration: its stored files are kept (so re-enabling it needs no
     /// download, ADR-016), but it is never refreshed.
     pub enabled: bool,
+    /// REQ: FLT-020 — what a URL list's `url` is, and the addresses tried when it fails
+    /// (`mirrors`, or the built-in table's). Part of the spec, so a change of either applies on a
+    /// reload.
+    pub addresses: ListAddresses,
 }
 
 impl ListSpec {
     /// The configured lists, disabled ones included (marked), with `[filter]` defaults
     /// applied.
     pub fn from_config(cfg: &Config) -> Vec<Self> {
+        Self::from_config_with(cfg, MirrorTable::built_in())
+    }
+
+    /// [`ListSpec::from_config`] with another mirror table than the built-in one (tests).
+    pub fn from_config_with(cfg: &Config, table: &MirrorTable) -> Vec<Self> {
         let f = &cfg.filter;
         cfg.list
             .iter()
@@ -89,6 +103,7 @@ impl ListSpec {
                     )),
                     max_bytes: l.max_bytes.unwrap_or(f.max_list_bytes).bytes(),
                     enabled: l.enabled,
+                    addresses: table.of_list(cfg, l),
                 })
             })
             .collect()
@@ -198,7 +213,7 @@ enum Hold {
 
 /// Why `accept_body` didn't store a body.
 enum Rejected {
-    /// The content was refused (`sanity_check`, `usable_check`): the same body fails again.
+    /// The content was refused (`sanity_check`, `mirror::inspect`): the same body fails again.
     Content(String),
     /// The content was fine but could not be stored: it may work later.
     Storage(String),
@@ -538,7 +553,19 @@ impl Fetcher {
     /// refused). Reads only; changes nothing. Blocking: it parses `data`.
     pub fn judge(&self, spec: &ListSpec, data: &[u8]) -> Outcome {
         let meta = self.meta(&spec.name);
-        let same_source = meta.source == spec.source.key() && meta.has_content();
+        let same_source = meta.is_copy_of(&spec.source.key());
+        // REQ: FLT-020 — as a refresh: an older copy at `url` doesn't replace a newer one that
+        // came from another address.
+        if same_source
+            && meta.served_by.is_some()
+            && let Some((new, stored)) = older_than_stored(&meta, data, unix_now())
+        {
+            return if stored - new <= LAG_SECS {
+                Outcome::Unchanged
+            } else {
+                Outcome::Held(older_at_url(new, stored))
+            };
+        }
         match judge_body(&meta, same_source, data, self.checks(spec)) {
             Ok(Judged::Unchanged) => Outcome::Unchanged,
             Ok(Judged::Held { why, .. }) => Outcome::Held(why),
@@ -547,8 +574,8 @@ impl Fetcher {
         }
     }
 
-    /// The source of `spec`: a download (with `cond` and up to `attempts`), a file read, or the
-    /// inline rules.
+    /// The source of `spec`: a download of its `url` (with `cond` and up to `attempts`), a file
+    /// read, or the inline rules.
     async fn read_source(
         &self,
         spec: &ListSpec,
@@ -557,8 +584,10 @@ impl Fetcher {
     ) -> Result<Response, String> {
         match &spec.source {
             ListSource::Url(url) => {
-                self.download(&spec.name, url, cond, spec.max_bytes, attempts)
+                let tries = 0..self.tries(attempts);
+                self.download(&spec.name, url, cond, spec.max_bytes, tries)
                     .await
+                    .map_err(|m| m.message)
             }
             ListSource::Path(path) => read_file(path, spec.max_bytes).await,
             ListSource::Inline(rules) => {
@@ -573,6 +602,14 @@ impl Fetcher {
         }
     }
 
+    /// How many requests `attempts` allows.
+    fn tries(&self, attempts: Attempts) -> u32 {
+        match attempts {
+            Attempts::Configured => u32::from(self.settings.retries) + 1,
+            Attempts::One => 1,
+        }
+    }
+
     /// Fetches one list and records the result (the body of [`Fetcher::refresh_one`] and
     /// [`Fetcher::refresh_now`]).
     async fn fetch_and_record(&self, spec: &ListSpec, trigger: Trigger) -> Outcome {
@@ -583,77 +620,38 @@ impl Fetcher {
         let key = spec.source.key();
         let mut meta = self.meta(&spec.name);
         let before = meta.clone();
-        let attempts = match trigger {
-            Trigger::Schedule => Attempts::Configured,
-            Trigger::Press => Attempts::One,
-        };
         let same_source = meta.source == key && meta.has_content();
-        let cond = if same_source {
-            Conditional {
-                etag: meta.etag.clone(),
-                last_modified: meta.last_modified.clone(),
-            }
-        } else {
-            Conditional::default()
-        };
         let now = unix_now();
         meta.last_attempt = Some(now);
 
-        let fetched = self.read_source(spec, &cond, attempts).await;
-
-        // Set when the content was fine but could not be stored (see `Hold`).
-        let mut storage_failed = false;
-        let outcome = match fetched {
-            Ok(Response::NotModified) if same_source => Outcome::Unchanged,
-            Ok(Response::NotModified) => {
-                Outcome::Failed("server answered 304 but no copy is stored".to_owned())
+        let got = match &spec.source {
+            ListSource::Url(url) => self.fetch_url(spec, url, &mut meta, trigger, now).await,
+            ListSource::Path(_) | ListSource::Inline(_) => {
+                self.fetch_local(spec, &mut meta, now).await
             }
-            Ok(Response::Body {
-                data,
-                etag,
-                last_modified,
-            }) => {
-                // Hashing, checking, and zstd-compressing a large list takes hundreds of ms:
-                // never on a runtime worker, which also carries upstream answers (T2.7).
-                let (store, name, mut m) = (self.store.clone(), spec.name.clone(), meta.clone());
-                let checks = self.checks(spec);
-                let processed = tokio::task::spawn_blocking(move || {
-                    let r = accept_body(&store, &name, &mut m, same_source, &data, now, checks);
-                    (r, m)
-                })
-                .await;
-                match processed {
-                    Ok((r, m)) => {
-                        meta = m;
-                        match r {
-                            Ok(outcome) => {
-                                // A held body keeps the stored copy's validators, so the next
-                                // conditional GET fetches it again rather than answering 304.
-                                if !matches!(outcome, Outcome::Held(_)) {
-                                    meta.source.clone_from(&key);
-                                    meta.etag = etag;
-                                    meta.last_modified = last_modified;
-                                }
-                                outcome
-                            }
-                            Err(Rejected::Content(e)) => Outcome::Failed(e),
-                            Err(Rejected::Storage(e)) => {
-                                storage_failed = true;
-                                Outcome::Failed(e)
-                            }
-                        }
-                    }
-                    Err(e) => Outcome::Failed(format!("processing the list failed: {e}")),
-                }
-            }
-            Err(e) => Outcome::Failed(e),
         };
+        let Got {
+            outcome,
+            storage_failed,
+            kept,
+        } = got;
 
-        if trigger == Trigger::Press && self.record_press_miss(spec, before, &meta, &outcome) {
+        if trigger == Trigger::Press
+            && self.record_press_miss(spec, before.clone(), &meta, &outcome)
+        {
             return outcome;
         }
 
-        record_outcome(spec, &key, same_source, now, &outcome, &mut meta);
+        record_outcome(
+            spec,
+            &key,
+            same_source,
+            now,
+            &outcome,
+            kept,
+            &before,
+            &mut meta,
+        );
         // REQ: FLT-004 — an inline list that failed waits: for a change if its rules were
         // refused, on the retry ladder if only storing it failed.
         let hold = match &outcome {
@@ -666,6 +664,391 @@ impl Fetcher {
         self.put_meta(&spec.name, meta);
         self.note_inline_outcome(spec, &key, hold);
         outcome
+    }
+
+    /// A file or inline list: read it and take what passes the checks.
+    async fn fetch_local(&self, spec: &ListSpec, meta: &mut ListMeta, now: u64) -> Got {
+        let key = spec.source.key();
+        let same_source = meta.source == key && meta.has_content();
+        match self
+            .read_source(spec, &Conditional::default(), Attempts::One)
+            .await
+        {
+            Ok(Response::Body { data, .. }) => {
+                match self.accept(spec, meta, same_source, data, now).await {
+                    Ok(outcome) => {
+                        if !matches!(outcome, Outcome::Held(_)) {
+                            meta.source.clone_from(&key);
+                            meta.etag = None;
+                            meta.last_modified = None;
+                        }
+                        Got::done(outcome)
+                    }
+                    Err(e) => Got::rejected(e),
+                }
+            }
+            Ok(Response::NotModified) => Got::failed("nothing was read".to_owned()),
+            Err(e) => Got::failed(e),
+        }
+    }
+
+    /// [`accept_body`] off the runtime: hashing, checking, and zstd-compressing a large list takes
+    /// hundreds of ms, never on a worker, which also carries upstream answers (T2.7).
+    async fn accept(
+        &self,
+        spec: &ListSpec,
+        meta: &mut ListMeta,
+        same_source: bool,
+        data: Vec<u8>,
+        now: u64,
+    ) -> Result<Outcome, Rejected> {
+        let (store, name, mut m) = (self.store.clone(), spec.name.clone(), meta.clone());
+        let checks = self.checks(spec);
+        let processed = tokio::task::spawn_blocking(move || {
+            let r = accept_body(&store, &name, &mut m, same_source, &data, now, checks);
+            (r, m)
+        })
+        .await;
+        match processed {
+            Ok((r, m)) => {
+                *meta = m;
+                r
+            }
+            Err(e) => Err(Rejected::Content(format!(
+                "processing the list failed: {e}"
+            ))),
+        }
+    }
+
+    /// A URL list: its `url` first, always; then, if that didn't give a usable copy, each other
+    /// address once (REQ: FLT-020, ADR-337).
+    async fn fetch_url(
+        &self,
+        spec: &ListSpec,
+        url: &str,
+        meta: &mut ListMeta,
+        trigger: Trigger,
+        now: u64,
+    ) -> Got {
+        let others = &spec.addresses.fallbacks;
+        let same = meta.is_copy_of(url);
+        // Validators belong to the address the stored copy came from.
+        let cond = if same && meta.served_by.is_none() {
+            Conditional {
+                etag: meta.etag.clone(),
+                last_modified: meta.last_modified.clone(),
+            }
+        } else {
+            Conditional::default()
+        };
+        let all = match trigger {
+            Trigger::Schedule => self.tries(Attempts::Configured),
+            Trigger::Press => self.tries(Attempts::One),
+        };
+        // One request before the other addresses, when `url` didn't work last time or there is no
+        // copy to keep blocking with; its usual retries otherwise.
+        let first = if !others.is_empty() && (meta.served_by.is_some() || !meta.has_content()) {
+            1
+        } else {
+            all
+        };
+        let answer = self
+            .download(&spec.name, url, &cond, spec.max_bytes, 0..first)
+            .await;
+        let own = self
+            .take_own(spec, url, meta, &cond, answer, trigger, now)
+            .await;
+        let own = match own {
+            Ok(got) => return got,
+            Err(own) => own,
+        };
+        if others.is_empty() && own.older.is_none() {
+            return Got::failed(own.why);
+        }
+        let mut tried = Vec::new();
+        let mut kept = false;
+        // A copy of another size: only a Refresh now takes it, if no address has a better one.
+        let mut sized = None;
+        for f in others {
+            match self.try_other(spec, url, meta, f, &own.why, now).await {
+                Tried::Got(got) => return got,
+                Tried::Kept => kept = true,
+                Tried::OtherSize(copy, why) => {
+                    if trigger == Trigger::Press && sized.is_none() {
+                        sized = Some((copy, why));
+                    } else {
+                        warn!(list = %spec.name, host = host_of(&f.url), "mirror copy refused: {why}");
+                        tried.push(format!("{} ({why})", host_of(&f.url)));
+                    }
+                }
+                Tried::Missed(why) => tried.push(format!("{} ({why})", host_of(&f.url))),
+            }
+        }
+        if let Some((copy, why)) = sized {
+            warn!(
+                list = %spec.name,
+                host = host_of(&copy.from),
+                "taking a mirror copy that the schedule would refuse: {why}"
+            );
+            return self.store_copy(spec, url, meta, copy, &own.why, now).await;
+        }
+        // REQ: FLT-020 — an address answered with a copy a little older than the stored one, which
+        // is mirror lag, or `url` did: the stored copy stays, and that is no failure.
+        let lag = own
+            .older
+            .is_some_and(|(new, stored)| stored - new <= LAG_SECS);
+        if kept || lag {
+            info!(
+                list = %spec.name,
+                "keeping the stored copy of the list, which is newer: {}",
+                own.why
+            );
+            url.clone_into(&mut meta.source);
+            meta.primary_error = Some(own.why);
+            return Got {
+                outcome: Outcome::Unchanged,
+                storage_failed: false,
+                kept: true,
+            };
+        }
+        if own.older.is_some() {
+            meta.primary_error = Some(own.why.clone());
+            return Got::done(Outcome::Held(own.why));
+        }
+        // A list with no copy yet: `url` gets the rest of its retries too.
+        if !meta.has_content() && own.retryable && first < all {
+            let answer = self
+                .download(&spec.name, url, &cond, spec.max_bytes, first..all)
+                .await;
+            if let Ok(got) = self
+                .take_own(spec, url, meta, &cond, answer, trigger, now)
+                .await
+            {
+                return got;
+            }
+        }
+        Got::failed(if tried.is_empty() {
+            own.why
+        } else {
+            format!("{}; other addresses tried: {}", own.why, tried.join(", "))
+        })
+    }
+
+    /// What `url`'s answer makes of the list; `Err`: the other addresses are to be tried.
+    #[allow(clippy::too_many_arguments)]
+    async fn take_own(
+        &self,
+        spec: &ListSpec,
+        url: &str,
+        meta: &mut ListMeta,
+        cond: &Conditional,
+        answer: Result<Response, Missed>,
+        trigger: Trigger,
+        now: u64,
+    ) -> Result<Got, Own> {
+        let same = meta.is_copy_of(url);
+        let others = !spec.addresses.fallbacks.is_empty();
+        let why = match answer {
+            Ok(Response::NotModified) if same && !cond.is_empty() => {
+                url.clone_into(&mut meta.source);
+                meta.content_url = Some(url.to_owned());
+                came_from_url(meta);
+                return Ok(Got::done(Outcome::Unchanged));
+            }
+            Ok(Response::NotModified) => "server answered 304 but no copy is stored".to_owned(),
+            Ok(Response::Body {
+                data,
+                etag,
+                last_modified,
+            }) => {
+                // REQ: FLT-020 — a `url` that is back doesn't roll the list back by itself: while
+                // the stored copy came from another address, an older one here waits for a
+                // Refresh now.
+                if same && meta.served_by.is_some() && trigger == Trigger::Schedule {
+                    self.fill_in(spec, meta, now).await;
+                    if let Some((new, stored)) = older_than_stored(meta, &data, now) {
+                        return Err(Own {
+                            why: older_at_url(new, stored),
+                            older: Some((new, stored)),
+                            retryable: false,
+                        });
+                    }
+                }
+                match self.accept(spec, meta, same, data, now).await {
+                    Ok(outcome) => {
+                        // A held body keeps the stored copy's validators, so the next conditional
+                        // GET fetches it again rather than answering 304.
+                        if !matches!(outcome, Outcome::Held(_)) {
+                            url.clone_into(&mut meta.source);
+                            meta.content_url = Some(url.to_owned());
+                            meta.etag = etag;
+                            meta.last_modified = last_modified;
+                            came_from_url(meta);
+                        }
+                        return Ok(Got::done(outcome));
+                    }
+                    Err(Rejected::Storage(e)) => return Ok(Got::rejected(Rejected::Storage(e))),
+                    Err(Rejected::Content(e)) => e,
+                }
+            }
+            Err(m) => {
+                if !m.switch || !others {
+                    return Ok(Got::failed(m.message));
+                }
+                return Err(Own {
+                    why: m.message,
+                    older: None,
+                    retryable: m.retryable,
+                });
+            }
+        };
+        if others {
+            Err(Own {
+                why,
+                older: None,
+                retryable: false,
+            })
+        } else {
+            Ok(Got::failed(why))
+        }
+    }
+
+    /// One request to another address than `url`, and what its answer makes of the list.
+    async fn try_other(
+        &self,
+        spec: &ListSpec,
+        url: &str,
+        meta: &mut ListMeta,
+        f: &Fallback,
+        own_error: &str,
+        now: u64,
+    ) -> Tried {
+        let same = meta.is_copy_of(url);
+        let cond = if same && meta.served_by.as_deref() == Some(f.url.as_str()) {
+            Conditional {
+                etag: meta.mirror_etag.clone(),
+                last_modified: meta.mirror_last_modified.clone(),
+            }
+        } else {
+            Conditional::default()
+        };
+        let answer = self
+            .download(&spec.name, &f.url, &cond, spec.max_bytes, 0..1)
+            .await;
+        let (data, etag, last_modified) = match answer {
+            Ok(Response::NotModified) if !cond.is_empty() => {
+                came_from_other(meta, url, &f.url, own_error, now);
+                return Tried::Got(Got::done(Outcome::Unchanged));
+            }
+            Ok(Response::NotModified) => {
+                return Tried::Missed("304 to a request without validators".to_owned());
+            }
+            Ok(Response::Body {
+                data,
+                etag,
+                last_modified,
+            }) => (data, etag, last_modified),
+            Err(m) => return Tried::Missed(m.message),
+        };
+        self.fill_in(spec, meta, now).await;
+        let (m, built_in) = (meta.clone(), f.built_in);
+        let (invalid, shrink) = (
+            self.settings.max_invalid_percent,
+            self.settings.max_shrink_percent,
+        );
+        let judged = tokio::task::spawn_blocking(move || {
+            let verdict = judge_copy(&m, same, &data, built_in, invalid, shrink, now);
+            (verdict, data)
+        })
+        .await;
+        let Ok((verdict, data)) = judged else {
+            return Tried::Missed("processing the list failed".to_owned());
+        };
+        let copy = |facts| OtherCopy {
+            from: f.url.clone(),
+            data,
+            facts,
+            etag: etag.clone(),
+            last_modified: last_modified.clone(),
+        };
+        match verdict {
+            mirror::Copy::Same => {
+                came_from_other(meta, url, &f.url, own_error, now);
+                meta.mirror_etag = etag;
+                meta.mirror_last_modified = last_modified;
+                Tried::Got(Got::done(Outcome::Unchanged))
+            }
+            mirror::Copy::KeepStored => Tried::Kept,
+            mirror::Copy::Take(facts) => Tried::Got(
+                self.store_copy(spec, url, meta, copy(facts), own_error, now)
+                    .await,
+            ),
+            mirror::Copy::OtherSize(facts, why) => Tried::OtherSize(copy(facts), why),
+            mirror::Copy::Refused(why) => {
+                warn!(list = %spec.name, host = host_of(&f.url), "mirror copy refused: {why}");
+                Tried::Missed(why)
+            }
+        }
+    }
+
+    /// Stores a copy from another address than `url`.
+    async fn store_copy(
+        &self,
+        spec: &ListSpec,
+        url: &str,
+        meta: &mut ListMeta,
+        copy: OtherCopy,
+        own_error: &str,
+        now: u64,
+    ) -> Got {
+        let OtherCopy {
+            from,
+            data,
+            facts,
+            etag,
+            last_modified,
+        } = copy;
+        let (store, name) = (self.store.clone(), spec.name.clone());
+        let bytes = data.len() as u64;
+        let saved = tokio::task::spawn_blocking(move || store.save_source(&name, &data)).await;
+        match saved {
+            Ok(Ok(())) => {}
+            Ok(Err(e)) => {
+                return Got::rejected(Rejected::Storage(format!("cannot store source: {e}")));
+            }
+            Err(e) => {
+                return Got::rejected(Rejected::Storage(format!("cannot store source: {e}")));
+            }
+        }
+        meta.content_hash = Some(facts.hash);
+        meta.bytes = bytes;
+        meta.lines = facts.lines;
+        meta.rules = Some(facts.rules);
+        meta.published = facts.published;
+        meta.last_changed = Some(now);
+        came_from_other(meta, url, &from, own_error, now);
+        meta.mirror_etag = etag;
+        meta.mirror_last_modified = last_modified;
+        Got::done(Outcome::Updated)
+    }
+
+    /// REQ: FLT-020 — the rule count and publication date of a copy stored by a version that didn't
+    /// record them, read from the stored file.
+    async fn fill_in(&self, spec: &ListSpec, meta: &mut ListMeta, now: u64) {
+        if !meta.has_content() || meta.rules.is_some() {
+            return;
+        }
+        let (store, name) = (self.store.clone(), spec.name.clone());
+        let read = tokio::task::spawn_blocking(move || {
+            let data = store.read_source(&name).ok()?;
+            let rules = mirror::inspect(&data, 100).ok()?.rules;
+            Some((rules, publication(&data, now)))
+        })
+        .await;
+        if let Ok(Some((rules, published))) = read {
+            meta.rules = Some(rules);
+            meta.published = published;
+        }
     }
 
     /// REQ: FLT-004 (ADR-206) — a press that didn't make the list current (`outcome` failed or
@@ -735,28 +1118,26 @@ impl Fetcher {
         }
     }
 
-    /// One URL download, with retries and backoff when `attempts` allows them.
+    /// One address's download: the requests numbered in `tries` (each after the first of all with
+    /// backoff), ending early at a failure that asking again can't change.
     async fn download(
         &self,
         name: &str,
         url: &str,
         cond: &Conditional,
         max_bytes: u64,
-        attempts: Attempts,
-    ) -> Result<Response, String> {
-        let attempts = match attempts {
-            Attempts::Configured => u32::from(self.settings.retries) + 1,
-            Attempts::One => 1,
-        };
-        let mut last = String::new();
-        for attempt in 0..attempts {
+        tries: std::ops::Range<u32>,
+    ) -> Result<Response, Missed> {
+        let mut last = Missed::default();
+        for attempt in tries {
             if attempt > 0 {
                 let delay = backoff(self.settings.backoff, attempt);
                 debug!(
                     list = name,
                     attempt,
                     ?delay,
-                    "retrying list download: {last}"
+                    "retrying list download: {}",
+                    last.message
                 );
                 tokio::time::sleep(delay).await;
             }
@@ -765,15 +1146,25 @@ impl Fetcher {
             {
                 Ok(Ok(resp)) => return Ok(resp),
                 Ok(Err(HttpError {
-                    message, retryable, ..
+                    message,
+                    retryable,
+                    failed,
                 })) => {
-                    last = message;
+                    last = Missed {
+                        message,
+                        retryable,
+                        switch: may_try_another(failed),
+                    };
                     if !retryable {
                         break;
                     }
                 }
                 Err(_) => {
-                    last = format!("timed out after {:?}", self.settings.timeout);
+                    last = Missed {
+                        message: format!("timed out after {:?}", self.settings.timeout),
+                        retryable: true,
+                        switch: true,
+                    };
                 }
             }
         }
@@ -829,6 +1220,10 @@ impl Fetcher {
                 if self.prune(&list) {
                     changed.send_modify(|g| *g += 1);
                 }
+                match &pruned_for {
+                    None => self.say_mirrored(&list),
+                    Some(old) => self.ask_where_an_address_was_added(old, &list),
+                }
                 pruned_for = Some(Arc::clone(&list));
             }
 
@@ -846,6 +1241,45 @@ impl Fetcher {
                 () = self.refresh_now.notified() => self.refresh_and_signal(&list, &changed).await,
                 () = self.rescheduled.notified() => {}
                 r = specs.changed() => if r.is_err() { return },
+            }
+        }
+    }
+
+    /// REQ: FLT-020 — at start, one line for each list whose stored copy came from a mirror.
+    fn say_mirrored(&self, specs: &[ListSpec]) {
+        for spec in specs.iter().filter(|s| s.enabled) {
+            if let Some(s) = served(spec, &self.meta(&spec.name))
+                && s.origin == Origin::Mirror
+            {
+                info!(
+                    list = %spec.name,
+                    from = s.origin.label(),
+                    host = host_of(&s.address),
+                    "the stored copy of the list came from a mirror"
+                );
+            }
+        }
+    }
+
+    /// REQ: FLT-020 — a list that is failing, or has no copy, and got another address to try is
+    /// refreshed now instead of at its next retry.
+    fn ask_where_an_address_was_added(&self, old: &[ListSpec], new: &[ListSpec]) {
+        for spec in new.iter().filter(|s| s.enabled) {
+            let added = old.iter().find(|o| o.name == spec.name).is_some_and(|o| {
+                spec.addresses
+                    .fallbacks
+                    .iter()
+                    .any(|f| !o.addresses.fallbacks.contains(f))
+            });
+            if !added {
+                continue;
+            }
+            let meta = self.meta(&spec.name);
+            if meta.consecutive_failures > 0 || !meta.has_content() || meta.last_error.is_some() {
+                self.asked
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .insert(spec.name.clone());
             }
         }
     }
@@ -869,32 +1303,169 @@ impl Fetcher {
     }
 }
 
+/// What fetching a list came to.
+struct Got {
+    outcome: Outcome,
+    /// The content was fine but could not be stored (see `Hold`).
+    storage_failed: bool,
+    /// REQ: FLT-020 — the stored copy stayed because what answered is older: the list is not
+    /// failing, and its content wasn't served again (`last_success` stays).
+    kept: bool,
+}
+
+impl Got {
+    fn done(outcome: Outcome) -> Self {
+        Self {
+            outcome,
+            storage_failed: false,
+            kept: false,
+        }
+    }
+
+    fn failed(why: String) -> Self {
+        Self::done(Outcome::Failed(why))
+    }
+
+    fn rejected(why: Rejected) -> Self {
+        match why {
+            Rejected::Content(e) => Self::failed(e),
+            Rejected::Storage(e) => Self {
+                storage_failed: true,
+                ..Self::failed(e)
+            },
+        }
+    }
+}
+
+/// One download that didn't bring a body.
+#[derive(Default)]
+struct Missed {
+    message: String,
+    retryable: bool,
+    /// REQ: FLT-020 — whether another address could do better.
+    switch: bool,
+}
+
+/// REQ: FLT-020 — not for a body over the size limit (every address has the same list), and not
+/// for a proxy that can't be reached or refuses this node (every address goes through it). A proxy
+/// that fails for one server (no tunnel, no answer in time, a status other than 407) may not for
+/// another.
+fn may_try_another(failed: FailedAt) -> bool {
+    !matches!(
+        failed,
+        FailedAt::TooLarge
+            | FailedAt::Proxy(
+                ProxyFailure::Unreachable
+                    | ProxyFailure::Unexpected
+                    | ProxyFailure::Credentials
+                    | ProxyFailure::Status(407)
+            )
+    )
+}
+
+/// Why `url` didn't settle a refresh, when the other addresses are to be tried.
+struct Own {
+    why: String,
+    /// It answered with a copy older than the stored one: `(its date, the stored one's)`.
+    older: Option<(u64, u64)>,
+    retryable: bool,
+}
+
+/// A copy from another address, ready to store.
+struct OtherCopy {
+    from: String,
+    data: Vec<u8>,
+    facts: mirror::Facts,
+    etag: Option<String>,
+    last_modified: Option<String>,
+}
+
+/// What one other address came to.
+enum Tried {
+    /// It settles the refresh.
+    Got(Got),
+    /// An older copy than the stored one, by no more than mirror lag.
+    Kept,
+    OtherSize(OtherCopy, String),
+    Missed(String),
+}
+
+/// The stored copy came from `url` itself.
+fn came_from_url(meta: &mut ListMeta) {
+    meta.served_by = None;
+    meta.mirror_etag = None;
+    meta.mirror_last_modified = None;
+    meta.mirror_since = None;
+    meta.primary_error = None;
+}
+
+/// The stored copy of the list at `url` came from `from`.
+fn came_from_other(meta: &mut ListMeta, url: &str, from: &str, own_error: &str, now: u64) {
+    if meta.served_by.as_deref() != Some(from) {
+        meta.mirror_etag = None;
+        meta.mirror_last_modified = None;
+    }
+    url.clone_into(&mut meta.source);
+    meta.content_url = Some(url.to_owned());
+    meta.etag = None;
+    meta.last_modified = None;
+    meta.served_by = Some(from.to_owned());
+    meta.mirror_since.get_or_insert(now);
+    meta.primary_error = Some(own_error.to_owned());
+}
+
+/// `(new, stored)` publication dates, when `data` is another content than the stored copy and says
+/// it is older.
+fn older_than_stored(meta: &ListMeta, data: &[u8], now: u64) -> Option<(u64, u64)> {
+    let stored = meta.published?;
+    let new = publication(data, now)?;
+    (new < stored && meta.content_hash.as_deref() != Some(content_hash(data).as_str()))
+        .then_some((new, stored))
+}
+
+fn older_at_url(new: u64, stored: u64) -> String {
+    format!(
+        "its own address serves an older copy (published {}, stored {}); Refresh now takes the older one",
+        mirror::utc(new),
+        mirror::utc(stored)
+    )
+}
+
 /// Updates `meta` for the result of refreshing `spec` (whose source key is `key`; `same_source`:
-/// a stored copy of that source existed) and logs it.
+/// a stored copy of that source existed; `before`: the state before; `kept`: see [`Got`]) and logs
+/// it.
+#[allow(clippy::too_many_arguments)]
 fn record_outcome(
     spec: &ListSpec,
     key: &str,
     same_source: bool,
     now: u64,
     outcome: &Outcome,
+    kept: bool,
+    before: &ListMeta,
     meta: &mut ListMeta,
 ) {
     // REQ: FLT-004 (ADR-206) — this is the refresh a recheck waited for (or a later one).
     meta.recheck_at = None;
     match outcome {
         Outcome::Updated | Outcome::Unchanged => {
-            meta.last_success = Some(now);
+            if !kept {
+                meta.last_success = Some(now);
+            }
             meta.last_error = None;
             meta.consecutive_failures = 0;
             meta.held_hash = None;
-            if *outcome == Outcome::Updated {
-                info!(list = %spec.name, bytes = meta.bytes, lines = meta.lines, "list updated");
-            } else {
-                debug!(list = %spec.name, "list unchanged");
-            }
+            say_success(spec, outcome, before, meta);
         }
         Outcome::Failed(e) => {
             if !same_source {
+                // The stored content stays the old source's.
+                if meta.content_url.is_none()
+                    && meta.has_content()
+                    && meta.source.starts_with("http")
+                {
+                    meta.content_url = Some(meta.source.clone());
+                }
                 // Schedule retries for the new source with backoff (a stale `source`
                 // would make it due again immediately). Its validators don't apply to
                 // the previous content, which keeps serving until a download succeeds.
@@ -919,6 +1490,55 @@ fn record_outcome(
     }
 }
 
+/// REQ: FLT-020 — the log of a refresh that left the list current: which address the copy came
+/// from, for a list that has more than one, and a warning when it stops being `url`.
+fn say_success(spec: &ListSpec, outcome: &Outcome, before: &ListMeta, meta: &ListMeta) {
+    let name = spec.name.as_str();
+    let Some(s) = served(spec, meta) else {
+        if *outcome == Outcome::Updated {
+            info!(
+                list = name,
+                bytes = meta.bytes,
+                lines = meta.lines,
+                "list updated"
+            );
+        } else {
+            debug!(list = name, "list unchanged");
+        }
+        return;
+    };
+    let (from, host) = (s.origin.label(), host_of(&s.address));
+    let what = match s.origin {
+        Origin::Mirror => "a mirror",
+        Origin::Primary => "its primary address",
+    };
+    if s.fallback && before.served_by.is_none() {
+        warn!(
+            list = name,
+            from,
+            host,
+            "list is using {what}: its own address failed: {}",
+            s.address_error.as_deref().unwrap_or("no reason recorded")
+        );
+    } else if !s.fallback && before.served_by.is_some() {
+        info!(list = name, from, host, "list is back on its own address");
+    }
+    if *outcome == Outcome::Updated {
+        info!(
+            list = name,
+            from,
+            host,
+            bytes = meta.bytes,
+            lines = meta.lines,
+            "list updated"
+        );
+    } else if s.fallback {
+        info!(list = name, from, host, "list unchanged at {what}");
+    } else {
+        debug!(list = name, from, host, "list unchanged");
+    }
+}
+
 /// The `[filter]` checks a downloaded body must pass.
 #[derive(Debug, Clone, Copy)]
 struct Checks {
@@ -936,6 +1556,7 @@ enum Judged {
     Store {
         hash: String,
         lines: u64,
+        rules: u64,
         second_look: bool,
     },
 }
@@ -950,7 +1571,7 @@ fn judge_body(
     checks: Checks,
 ) -> Result<Judged, String> {
     sanity_check(data)?;
-    usable_check(data, checks.max_invalid_percent)?;
+    let rules = mirror::inspect(data, checks.max_invalid_percent)?.rules;
     let hash = content_hash(data);
     if same_source && meta.content_hash.as_deref() == Some(hash.as_str()) {
         return Ok(Judged::Unchanged);
@@ -967,6 +1588,7 @@ fn judge_body(
     Ok(Judged::Store {
         hash,
         lines,
+        rules,
         second_look,
     })
 }
@@ -993,7 +1615,7 @@ fn accept_body(
     now: u64,
     checks: Checks,
 ) -> Result<Outcome, Rejected> {
-    let (hash, lines) =
+    let (hash, lines, rules) =
         match judge_body(meta, same_source, data, checks).map_err(Rejected::Content)? {
             Judged::Unchanged => return Ok(Outcome::Unchanged),
             Judged::Held { hash, why } => {
@@ -1003,6 +1625,7 @@ fn accept_body(
             Judged::Store {
                 hash,
                 lines,
+                rules,
                 second_look,
             } => {
                 if second_look {
@@ -1013,7 +1636,7 @@ fn accept_body(
                         "list shrank; the source served the same content again, so it's accepted"
                     );
                 }
-                (hash, lines)
+                (hash, lines, rules)
             }
         };
     store
@@ -1022,6 +1645,8 @@ fn accept_body(
     meta.content_hash = Some(hash);
     meta.bytes = data.len() as u64;
     meta.lines = lines;
+    meta.rules = Some(rules);
+    meta.published = publication(data, now);
     meta.last_changed = Some(now);
     Ok(Outcome::Updated)
 }
@@ -1086,30 +1711,6 @@ fn sanity_check(data: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
-/// Rejects a body in which more than `max_invalid_percent` of the rule-bearing lines (rules
-/// plus invalid lines) are invalid, which includes one that parses to no rules at all: a JSON
-/// error, a compressed blob, or an HTML page without the doctype prefix passes
-/// [`sanity_check`] and would otherwise replace a good list with nothing. At the default (50)
-/// that means more invalid lines than rules. REQ: FLT-004 — a list that fails keeps its last
-/// good version.
-fn usable_check(data: &[u8], max_invalid_percent: u8) -> Result<(), String> {
-    use crate::parse::{ListOptions, parse_list};
-    let s = parse_list(data, ListOptions::default(), |_, _| {});
-    let (rules, invalid) = (s.rules, s.invalid);
-    if invalid > 0 && invalid * 100 > (rules + invalid) * u64::from(max_invalid_percent) {
-        let first = s
-            .samples
-            .iter()
-            .find(|x| !x.unsupported)
-            .map_or("", |x| x.reason.as_str());
-        return Err(format!(
-            "not a usable list: {} rules, {} invalid lines (first: {first})",
-            s.rules, s.invalid
-        ));
-    }
-    Ok(())
-}
-
 async fn read_file(path: &std::path::Path, max_bytes: u64) -> Result<Response, String> {
     let meta = tokio::fs::metadata(path)
         .await
@@ -1147,6 +1748,7 @@ mod tests {
             refresh: Duration::from_hours(24),
             max_bytes: 1 << 20,
             enabled: true,
+            addresses: ListAddresses::default(),
         }
     }
 
@@ -1329,5 +1931,31 @@ mod tests {
         assert!(sanity_check(b"\n<!DOCTYPE html><html>").is_err());
         assert!(sanity_check(b"<HTML><body>").is_err());
         assert!(sanity_check(b"! Title: <html> in a comment\n").is_ok());
+    }
+
+    /// REQ: FLT-020 — which failures another address could answer: not a list over the size
+    /// limit, and not a proxy that can't be reached or refuses this node.
+    #[test]
+    fn flt_020_which_failures_try_another_address() {
+        use ProxyFailure::{Credentials, Status, TimedOut, Tls, Tunnel, Unexpected, Unreachable};
+        for yes in [
+            FailedAt::Connect,
+            FailedAt::Other,
+            FailedAt::Proxy(Tunnel),
+            FailedAt::Proxy(TimedOut),
+            FailedAt::Proxy(Tls),
+            FailedAt::Proxy(Status(502)),
+        ] {
+            assert!(may_try_another(yes), "{yes:?}");
+        }
+        for no in [
+            FailedAt::TooLarge,
+            FailedAt::Proxy(Unreachable),
+            FailedAt::Proxy(Unexpected),
+            FailedAt::Proxy(Credentials),
+            FailedAt::Proxy(Status(407)),
+        ] {
+            assert!(!may_try_another(no), "{no:?}");
+        }
     }
 }

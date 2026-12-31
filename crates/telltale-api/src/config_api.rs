@@ -433,6 +433,10 @@ pub(crate) async fn delete_upstream_group(
 /// from a local file (`path`) is added, or pointed at another file, only by an administrator (an
 /// admin's sign-in or API token; no agent token); the operator role covers URL lists, inline
 /// rules, a file list's other settings, and deleting any list (ADR-180).
+///
+/// `mirrors` (with a `url`): other `https://` addresses of the same list, tried in order when `url`
+/// fails. Left out, a list TelltaleDNS knows gets the built-in mirrors; `[]` turns
+/// that off for this list.
 #[utoipa::path(put, path = "/api/v1/lists/{name}", tag = "config",
     params(("name" = String, Path, description = "The name."), DryRun),
     request_body = Object,

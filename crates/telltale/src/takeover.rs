@@ -564,6 +564,37 @@ mod tests {
         assert!(!follows(n.dir.path()));
     }
 
+    // REQ: CLU-005, FLT-020 (ADR-335, ADR-337) — a copy that came from a mirror counts like any
+    // other: confirmed since the takeover it is current, and a short one waits to be served again.
+    #[test]
+    fn flt_020_a_copy_from_a_mirror_counts_like_any_other() {
+        let n = Node::new();
+        n.applied(1, 7);
+        let big = rules(3000);
+        n.snapshot(4, &[("big", &big)]);
+        n.role(Role::Primary);
+        note(n.dir.path());
+        let mirrored = |text: &str, at| {
+            n.copy("big", text, at);
+            let mut meta = n.store.load_meta("big");
+            meta.served_by = Some("https://mirror.example/big".into());
+            meta.content_url = Some("https://mirror.example/big".into());
+            n.store.save_meta("big", &meta).unwrap();
+        };
+        mirrored(&rules(2900), 100);
+        assert_eq!(n.awaited(&["big"]), NONE);
+        mirrored(&rules(100), 101);
+        assert_eq!(
+            n.why(&["big"])[0].why,
+            Why::Short {
+                rules: 100,
+                entries: 3000
+            }
+        );
+        mirrored(&rules(100), 102);
+        assert_eq!(n.awaited(&["big"]), NONE);
+    }
+
     #[test]
     fn flt_004_long_waits_name_five_lists() {
         let l: Vec<String> = (1..=7).map(|i| format!("l{i}")).collect();

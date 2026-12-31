@@ -7468,6 +7468,8 @@ REQ: NFR-001, API-012.
 
 REQ: NFR-001, OPS-001.
 
+*Superseded in part by ADR-337:* the cap is 17.50 MiB per architecture.
+
 ## ADR-328 — Rebinding protection: what it reads of an answer, which names are exempt, and Explain reports it (Accepted)
 
 **Status:** Accepted (GitHub issue #261).
@@ -7741,3 +7743,37 @@ REQ: CLU-003, CLU-004, CLU-005, FLT-004, OBS-015, API-002.
 **Verification:** unit `dns_011_a_response_code_must_fit_the_answers_records`, `dns_011_only_proven_records_stay_beside_a_secure_answer`, `dns_011_a_cname_answers_a_ds_question_in_a_noerror_answer_only`; offline (`tests/dnssec_multisig/ad_flag.rs`, NSEC and NSEC3, forwarded and `recursive://`): `dns_011_nxdomain_beside_records_of_its_name_is_bogus`, `dns_011_a_chain_answer_with_an_unfitting_code_is_validated_link_by_link`, `dns_011_an_error_response_code_gets_no_ad`, `dns_011_unproven_authority_records_are_left_out_of_a_secure_answer`, `dns_011_proven_authority_records_stay_in_a_secure_answer`, `dns_011_a_ds_question_at_an_alias_gets_no_ad_under_nxdomain`. Live, in `validate` mode: 142 real names (signed, unsigned, negative, CNAME, wildcard and broken ones), each with and without DO, through `recursive://`, `1.1.1.1`, `8.8.8.8` and `9.9.9.9`, beside a build without these rules: no difference in status or AD that stayed over repeated cold runs. A second set of 85 questions (DS at CNAME names, and negative answers) the same way: the names that differed gave the same outcomes on both builds over repeated cold runs. Records seen left out: a signature that `9.9.9.9` sent without its record set, and an unsigned zone's SOA beside a secure CNAME answer to a DS question.
 
 REQ: DNS-011, NFR-004.
+
+## ADR-337 — A list has mirrors: its `url` first, then other addresses of the same list, under checks (Proposed)
+
+**Status:** Proposed.
+
+**Context:** FLT-004, FLT-020. A URL list had one address. When the account or server behind it stops answering, the list stays at its last copy, and a new node gets nothing, until every operator edits the address. Authors of large lists publish them in more than one place.
+
+**Decision:**
+1. **Where the other addresses come from.** `[[list]] mirrors` (at most 4, `https`, no user name, password, query or fragment; `[]`: none). Without the key, a built-in table (`presets/list-mirrors.toml`, data) gives a **block** list at a known address the author's other ones. A family lists the author's primary address with its spellings (raw and `refs/heads` forms, jsDelivr) and the author's mirrors; an address matches by exact prefix, with the same path below it. Only the author's own accounts are listed, no third party's server. Today one family: HaGeZi (GitHub; GitLab and Codeberg). `[filter] known_mirrors` (default `true`, not written while true) turns the table off; a configured `mirrors` works either way. Neither key is written at its default.
+2. **Order.** `url` first at every refresh, never sticky. A list whose copy came from `url` gets its usual retries there first; one whose copy came from elsewhere, or that has no copy, one request (and, with no copy, the rest of the retries after the others). Each other address is asked once, in order; for a list configured on a mirror the order is the other mirrors, then the primary.
+3. **When another address is tried:** `url` fails (name, connection, TLS, timeout, any HTTP error, redirect loop, `https` to `http`) or serves something that isn't a usable list. Not: a 304, a held download (ADR-147), a body over the size limit, a disk that can't be written, or a proxy that can't be reached or refuses this node (a proxy that fails to reach one server does switch).
+4. **A copy from another address** is taken only if it is a usable list with at least one rule; if from the built-in table, block rules only, spelled out (no exceptions, regex, or modifiers but `$denyallow` and `$dnstype`, and none for all of `com`, `net`, `org` or `arpa`); and, against a stored copy of the same list: not older by its header date (`Last modified:`, else a dated `Version:`; a date more than a day ahead is ignored), not undated when the stored one is dated, not under `100 - max_shrink_percent` percent of its rules, and not over twice its rules when it has at least 1,000. Up to 48 hours older is mirror lag: the stored copy stays and nothing has failed. A refusal for size waits for **Refresh now**.
+5. **A `url` that returns doesn't roll the list back:** while the copy came from another address, an older one at `url` is not taken by the schedule (lag is silent; more than 48 hours holds the list and says so). Refresh now takes it.
+6. **What is recorded and said.** The stored metadata keeps the list's `url` as its source and records which address the copy came from, that address's validators (none are sent elsewhere), and the copy's date and rule count (computed from the stored file for copies saved earlier). The API (`mirrors`, `mirrorsFrom`, `servedFrom`, `publishedUnixSeconds`), the Lists page, `telltale_list_mirror_in_use` and `telltale_list_fallback_in_use`, and the log say whether the copy in use came from the primary address or a mirror (also when that mirror is the configured `url`), and whether it was a fallback; only hosts are named. A warning is logged when a list leaves its `url`, not while it is merely configured on a mirror.
+7. **Cluster.** The keys are shared settings; a write that sets one warns when a member runs an earlier version (ADR-264). A replica's `GET /api/v1/lists` reads the primary's list state; a primary on an earlier version leaves the replica's own rows.
+8. **Image size cap (the owner approved, 2026-12-31): 17.50 MiB per architecture,** `35 * 512 * 1024` bytes, up from 17.00 MiB (ADR-327). Measured: the release binary, stripped and `gzip -9`, grows from 17,210,353 to 17,291,657 bytes (+81,304, 0.08 MiB; amd64 host build). The image on the base commit read 16.88 MiB on amd64 (arm64 16.04, arm/v7 16.31), so about 0.04 MiB would be left under 17.00, less than the next fix may need. The number changes where ADR-327 lists it; `AGENTS.md` rule 8 is the owner's to edit. No other budget changes.
+
+**Alternatives considered:**
+- *Mirrors only as configuration:* every operator of an affected list would have to act, which is the problem.
+- *Third-party mirrors in the table:* not taken; a list decides what a network can reach, so only the author's accounts are built in.
+- *Plain-http or unnamed copies:* not built in.
+- *Remember the address that worked and keep using it:* not taken; `url` is what the operator chose, and asking it costs one request.
+- *No checks beyond those of `url`'s copy:* not taken; a mirror is an address the operator may not have chosen.
+
+**Consequences:**
+- A list at a known address can be fetched from addresses that are not in the configuration. The log, the page and the docs say so, and one key turns it off. This includes the author's primary address for a list configured on a mirror.
+- The checks bound what another address can do; they don't make it harmless. A built-in mirror that passes them can still add many names, targeted ones included (up to double the rules), or leave out up to half. The date rules stop an honestly stale mirror and a plain replay, not a mirror that lies about its date.
+- A refresh can take `fetch_timeout_secs` per address; Refresh now waits that long.
+- A node rolled back to an earlier version keeps the stored copy, refuses a configuration file or a shared version that sets `mirrors` or `known_mirrors`, and ignores the new metadata.
+- The query path is unchanged.
+- *Supersedes in part ADR-327 (Accepted):* its number. About 0.54 MiB is left on amd64 (an estimate from the growth above; the `image` job measures it).
+
+REQ: FLT-020, FLT-004, API-002, OBS-010, CLU-002, CLU-010, NFR-001, OPS-001.
+

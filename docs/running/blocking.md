@@ -7,7 +7,7 @@ Back to [running.md](../running.md).
 ## Filter lists
 > **Status:** lists are downloaded, compiled, and **enforced** per client group, including names reached through a CNAME.
 
-> **HaGeZi lists you added earlier:** their address at `raw.githubusercontent.com/hagezi/dns-blocklists/` stopped working on 31 December 2026. Change each list's `url` to the author's GitLab mirror: `https://gitlab.com/hagezi/mirror/-/raw/main/dns-blocklists/`, followed by the same folder and file name. Until then TelltaleDNS keeps blocking with the last copy it saved; a list with no saved copy blocks nothing.
+> **HaGeZi lists you added earlier:** their address at `raw.githubusercontent.com/hagezi/dns-blocklists/` stopped answering on 31 December 2026. TelltaleDNS now fetches such a list from the author's GitLab and Codeberg mirrors by itself (see [Mirrors](#mirrors)); the Lists page says **Mirror** beside it. You don't have to change anything.
 
 Open **Lists → Manage lists → Suggested lists** to browse the starter blocklists, or pick one from **Start from a suggested list** inside the **Add list** drawer. Choose **Add** to enforce a list, **Add in shadow mode** to count what it would block, or **Customize…** to pre-fill the **Add list** form before checking and applying. The picker recognizes configured lists by name or URL, including lists added in a file. Each choice saves a normal list configuration with its own URL. In a GitOps cluster, add the displayed URL to a `[[list]]` entry in Git (or use **Add list** to generate the TOML snippet).
 
@@ -67,6 +67,40 @@ telltale lists fetch -c telltale.toml
 # hagezi-pro               updated         5049934     227434
 # manual                   unchanged            39          2
 ```
+### Mirrors
+
+A URL list can have other addresses of the same list, tried when its `url` fails:
+
+```toml
+[[list]]
+name = "ads"
+url = "https://lists.example.org/ads.txt"
+mirrors = ["https://mirror.example.net/ads.txt"]   # up to 4, https only
+```
+
+**Built-in mirrors.** HaGeZi's block lists need no `mirrors`: TelltaleDNS knows the author's addresses (GitHub, its spellings and jsDelivr; the author's mirrors on GitLab and Codeberg). A list configured at any of them gets the others, so it may be fetched from an address that isn't in your configuration. Only the author's own accounts are built in. To turn this off:
+
+```toml
+[filter]
+known_mirrors = false
+```
+
+`mirrors = []` on one list turns it off for that list; a list of your own addresses replaces the built-in ones. Both apply without a restart, and both are in the web UI (**Lists**: the list's form, and **Download and limit defaults**).
+
+**How it works.** `url` is asked first at every refresh. Another address is tried only when `url` fails (no answer, an HTTP error, a timeout) or serves something that isn't a list: not for an unchanged list, a download held after shrinking, one over the size limit, a full disk, or a proxy that is down. A copy from another address is taken only if:
+
+- it is a usable list, and it is not older than the copy you have (by the date in its header; up to 2 days older counts as a mirror lagging, and the newer copy simply stays);
+- it isn't far smaller (`max_shrink_percent`) or more than twice the size of the copy you have; **Refresh now** takes such a copy if you want it;
+- from a built-in mirror, it holds plain block rules only: no exceptions, no regex rules, no modifiers other than `$denyallow` and `$dnstype`, and no rule for all of `com`, `net`, `org` or `arpa`. Your own `mirrors` aren't limited.
+
+These checks limit what a mirror can do; they don't make one as good as the original. A built-in mirror that passes them could still add many names, including ones chosen to break something (up to double the rules), or leave out up to half.
+
+When `url` comes back with a copy older than the one in use, the list waits and says so; **Refresh now** takes the older one.
+
+**What the page shows.** A list with mirrors says **Primary** or **Mirror** and the host the copy in use came from, also when that is simply its configured address. When it came from another address than `url`, the row says since when and why. The same is in `GET /api/v1/lists` (`mirrors`, `mirrorsFrom`, `servedFrom`), in the log (`from="mirror"`; a warning when a list leaves its own address), and in the metrics `telltale_list_mirror_in_use{list}` and `telltale_list_fallback_in_use{list}`. In a cluster, replicas show the primary's state.
+
+**Going back to an earlier version:** remove `mirrors` and `known_mirrors` from your files and saved settings first; an earlier version refuses them.
+
 ### List syntax
 Every common format works, and formats can be mixed in one list:
 
@@ -169,7 +203,7 @@ Among rules of the same kind, the one reported is an exact-name rule first, then
 
 Lookups take well under a microsecond: about 0.3 µs typically and under 1 µs at p99 on an x86 server with 2.6M blocked names. They use an in-memory index built from the snapshot (about 10 bytes per name, on top of the snapshot's 9). A new snapshot is served the moment it's loaded, and the index is swapped in about a second later, without pausing queries. Memory with HaGeZi Pro + TIF + OISD big + StevenBlack + AdGuard (2.7M names): about 50 MiB in total on a Pi 4 with a small cache (October 2026); HaGeZi Pro alone (227k names): about 10 MiB.
 
-Metrics: `telltale_queries_total{status="blocked"}` (including CNAME blocks), `telltale_filter_paused_until_seconds{group}`, `telltale_filter_lookup_index_bytes` (0 while the index is being built), `telltale_filter_snapshot_version`, `telltale_filter_rules`, `telltale_filter_compile_seconds`, `telltale_list_entries{list}`, `telltale_list_source_bytes`, `telltale_list_last_success_timestamp_seconds`, `telltale_list_last_change_timestamp_seconds`, and `telltale_list_fetch_consecutive_failures`, each labeled `{list}`, and `telltale_list_manual_total{op,result}` (Check now and Refresh now run on the node). Inline lists (`rules = [...]`) are never fetched, so they have no `telltale_list_last_success_timestamp_seconds`. A list that is **disabled** (`enabled = false`) isn't exported at all: its fetch state is kept, so enabling it again brings the values back, but nothing alerts for a list nobody is fetching. The Helm chart has two alerts for a list that fails to refresh. `TelltaleDNSListStale` is for a list whose last good copy is over two days old and whose latest refresh failed:
+Metrics: `telltale_queries_total{status="blocked"}` (including CNAME blocks), `telltale_filter_paused_until_seconds{group}`, `telltale_filter_lookup_index_bytes` (0 while the index is being built), `telltale_filter_snapshot_version`, `telltale_filter_rules`, `telltale_filter_compile_seconds`, `telltale_list_entries{list}`, `telltale_list_source_bytes`, `telltale_list_last_success_timestamp_seconds`, `telltale_list_last_change_timestamp_seconds`, `telltale_list_fetch_consecutive_failures`, and for lists with [mirrors](#mirrors) `telltale_list_mirror_in_use` and `telltale_list_fallback_in_use`, each labeled `{list}`, and `telltale_list_manual_total{op,result}` (Check now and Refresh now run on the node). Inline lists (`rules = [...]`) are never fetched, so they have no `telltale_list_last_success_timestamp_seconds`. A list that is **disabled** (`enabled = false`) isn't exported at all: its fetch state is kept, so enabling it again brings the values back, but nothing alerts for a list nobody is fetching. The Helm chart has two alerts for a list that fails to refresh. `TelltaleDNSListStale` is for a list whose last good copy is over two days old and whose latest refresh failed:
 ```
 (time() - telltale_list_last_success_timestamp_seconds > 172800)
   and on(instance, list) (telltale_list_fetch_consecutive_failures > 0)

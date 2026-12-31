@@ -315,7 +315,7 @@ fn upstream_shape(u: &Upstream) -> (Option<Value>, bool) {
 fn list_shape(l: &FilterList) -> (Option<Value>, bool) {
     let mut stripped = l.clone();
     match settings_file::strip_list(&mut stripped) {
-        Some(changed) => (Some(to_json(&stripped)), changed),
+        Some(fields) => (Some(to_json(&stripped)), !fields.is_empty()),
         None => (None, false),
     }
 }

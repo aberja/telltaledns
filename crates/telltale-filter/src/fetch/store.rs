@@ -46,12 +46,45 @@ pub struct ListMeta {
     /// files of older versions, which ignore it).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub recheck_at: Option<u64>,
+    /// REQ: FLT-020 (ADR-337) — the list's `url` the stored content belongs to (whichever address
+    /// supplied it). Another than the configured one after `url` was changed, until the new one
+    /// answers.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub content_url: Option<String>,
+    /// The other address the stored content came from; absent: from `content_url` itself.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub served_by: Option<String>,
+    /// The validators of `served_by` (`etag` and `last_modified` are then absent, so a version
+    /// that doesn't read this sends none).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mirror_etag: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mirror_last_modified: Option<String>,
+    /// Since when the copy has come from other addresses than `url`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mirror_since: Option<u64>,
+    /// Why `url` didn't give the copy, the last time another address answered.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub primary_error: Option<String>,
+    /// When the stored content says it was published (its header), and how many rules it holds:
+    /// what a copy from another address is compared with. Absent: not looked at yet, or no date.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub published: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rules: Option<u64>,
 }
 
 impl ListMeta {
     /// True when a usable stored source exists.
     pub fn has_content(&self) -> bool {
         self.content_hash.is_some()
+    }
+
+    /// REQ: FLT-020 — whether the stored content is the list's at `key` (its `url`, or what else
+    /// identifies its source), whichever address supplied it: only then is a new copy compared with
+    /// it. A file from a version that didn't record `content_url` says by `source`.
+    pub fn is_copy_of(&self, key: &str) -> bool {
+        self.has_content() && self.content_url.as_deref().unwrap_or(&self.source) == key
     }
 
     /// True when the stored content is inline rules from the config. They're stored when the
@@ -103,6 +136,13 @@ impl Store {
                 content_hash: None,
                 etag: None,
                 last_modified: None,
+                content_url: None,
+                served_by: None,
+                mirror_etag: None,
+                mirror_last_modified: None,
+                mirror_since: None,
+                published: None,
+                rules: None,
                 ..meta
             };
         }

@@ -2371,6 +2371,10 @@ export interface paths {
          *     from a local file (`path`) is added, or pointed at another file, only by an administrator (an
          *     admin's sign-in or API token; no agent token); the operator role covers URL lists, inline
          *     rules, a file list's other settings, and deleting any list (ADR-180).
+         *
+         *     `mirrors` (with a `url`): other `https://` addresses of the same list, tried in order when `url`
+         *     fails. Left out, a list TelltaleDNS knows gets the built-in mirrors; `[]` turns
+         *     that off for this list.
          */
         put: operations["put_list"];
         post?: never;
@@ -8150,6 +8154,13 @@ export interface components {
                 lastCheckedUnixSeconds?: number | null;
                 /** Format: int64 */
                 lines: number;
+                /** @description REQ: FLT-020 — the addresses tried, in order, when the list's `url` fails. */
+                mirrors?: string[];
+                /**
+                 * @description Where `mirrors` come from: `known` (the built-in table) or `configured` (the list's own
+                 *     `mirrors`). Absent for a list without any.
+                 */
+                mirrorsFrom?: string | null;
                 /**
                  * @description REQ: OBS-018 — `enforce`, or `shadow` (compiled, never blocks; its would-be blocks are
                  *     at `GET /analytics/shadow-lists`).
@@ -8160,10 +8171,16 @@ export interface components {
                 overlap: components["schemas"]["ListShare"][];
                 /**
                  * Format: int64
+                 * @description When the copy in use says it was published (its header).
+                 */
+                publishedUnixSeconds?: number | null;
+                /**
+                 * Format: int64
                  * @description REQ: FLT-003 (review 02-08) — regex rules this list ships that the active snapshot
                  *     leaves out: over `[filter] max_regexes`, too large for the matcher, or not valid.
                  */
                 regexSkipped: number;
+                servedFrom?: components["schemas"]["ListServedFrom"] | null;
                 /** @description URL, file path, or `inline`. */
                 source: string;
                 /**
@@ -8825,6 +8842,13 @@ export interface components {
             lastCheckedUnixSeconds?: number | null;
             /** Format: int64 */
             lines: number;
+            /** @description REQ: FLT-020 — the addresses tried, in order, when the list's `url` fails. */
+            mirrors?: string[];
+            /**
+             * @description Where `mirrors` come from: `known` (the built-in table) or `configured` (the list's own
+             *     `mirrors`). Absent for a list without any.
+             */
+            mirrorsFrom?: string | null;
             /**
              * @description REQ: OBS-018 — `enforce`, or `shadow` (compiled, never blocks; its would-be blocks are
              *     at `GET /analytics/shadow-lists`).
@@ -8835,10 +8859,16 @@ export interface components {
             overlap: components["schemas"]["ListShare"][];
             /**
              * Format: int64
+             * @description When the copy in use says it was published (its header).
+             */
+            publishedUnixSeconds?: number | null;
+            /**
+             * Format: int64
              * @description REQ: FLT-003 (review 02-08) — regex rules this list ships that the active snapshot
              *     leaves out: over `[filter] max_regexes`, too large for the matcher, or not valid.
              */
             regexSkipped: number;
+            servedFrom?: components["schemas"]["ListServedFrom"] | null;
             /** @description URL, file path, or `inline`. */
             source: string;
             /**
@@ -8940,6 +8970,7 @@ export interface components {
              * @description Check: the rules the compiler would use.
              */
             rules?: number | null;
+            servedFrom?: components["schemas"]["ListServedFrom"] | null;
             /**
              * @description Refresh: the list's state afterwards, as `GET /api/v1/lists` shows it (`ok`, `failed`,
              *     `pending`).
@@ -8963,6 +8994,28 @@ export interface components {
             name: string;
             title: string;
             url: string;
+        };
+        /** @description REQ: FLT-020 — the address that supplied the copy of a list in use. */
+        ListServedFrom: {
+            /**
+             * @description Why `url` didn't give the list, the last time another address answered. An agent gets
+             *     it without the text of any line.
+             */
+            addressError?: string | null;
+            /** @description It isn't the list's `url`: the copy was fetched there because `url` didn't give it. */
+            fallback: boolean;
+            /** @description The host of that address, never more of it. */
+            host: string;
+            /**
+             * @description `primary` (where the list's author publishes first; also any address TelltaleDNS knows
+             *     nothing about) or `mirror`. The list's own `url` can be a mirror.
+             */
+            role: string;
+            /**
+             * Format: int64
+             * @description For a fallback: since when the copy has come from other addresses than `url`.
+             */
+            sinceUnixSeconds?: number | null;
         };
         /** @description Names a list shares with another (OBS-009). */
         ListShare: {

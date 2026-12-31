@@ -332,6 +332,7 @@ pub fn expand(cfg: &Config) -> Config {
             refresh_secs: None,
             max_bytes: None,
             stale_after_days: None,
+            mirrors: None,
         });
     }
     out

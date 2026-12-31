@@ -17,7 +17,8 @@ use std::time::Duration;
 use telltale_config::{Config, Role};
 use telltale_filter::compile::{CompileOptions, CompileReport, ListData, ListInput, compile_live};
 use telltale_filter::fetch::{
-    Client, FetchSettings, Fetcher, ListSpec, Outcome, Proxy, Resolve, Store, SystemResolver,
+    Client, FetchSettings, Fetcher, ListMeta, ListSpec, Outcome, Proxy, Resolve, Store,
+    SystemResolver,
 };
 use telltale_filter::matcher::{Lookup, Matcher};
 use telltale_filter::parse::{ListOptions, parse_list};
@@ -237,7 +238,8 @@ impl Lists {
     }
 
     /// Applies a reloaded config: new, removed, or edited lists and `[outbound] proxy` take
-    /// effect at once. Fetch settings (`[filter]`) and `data_dir` need a restart.
+    /// effect at once. Fetch settings (`[filter]`) and `data_dir` need a restart, except
+    /// `known_mirrors`, which is resolved into each list (FLT-020).
     pub(crate) fn reload(&self, cfg: &Config) {
         // REQ: OPS-004, FLT-004 (ADR-240) — keep the list fetcher's outbound proxy in sync
         // with SIGHUP reloads and cluster config replication without restarting.
@@ -1114,9 +1116,26 @@ pub(crate) async fn fetch_once(cfg: &Config, out: &mut dyn Write) -> Result<bool
             .find(|(n, _)| n == name)
             .map(|(_, m)| m.clone())
             .unwrap_or_default();
+        // REQ: FLT-020 — a copy from another address than `url` says which.
+        let from = specs
+            .iter()
+            .find(|s| &s.name == name)
+            .and_then(|s| telltale_filter::fetch::served(s, &meta))
+            .filter(|s| s.fallback)
+            .map_or_else(String::new, |s| {
+                let what = match s.origin {
+                    telltale_filter::fetch::Origin::Mirror => "a mirror",
+                    telltale_filter::fetch::Origin::Primary => "its primary address",
+                };
+                format!(
+                    "from {what} ({}): {}",
+                    telltale_filter::fetch::host_of(&s.address),
+                    s.address_error.unwrap_or_default()
+                )
+            });
         let (result, note) = match outcome {
-            Outcome::Updated => ("updated", String::new()),
-            Outcome::Unchanged => ("unchanged", String::new()),
+            Outcome::Updated => ("updated", from),
+            Outcome::Unchanged => ("unchanged", from),
             Outcome::Held(why) => ("held", why.clone()),
             Outcome::Failed(e) => {
                 all_ok = false;
@@ -1137,6 +1156,20 @@ pub(crate) async fn fetch_once(cfg: &Config, out: &mut dyn Write) -> Result<bool
     }
     writeln!(out, "stored in {}", fetcher.store().dir().display()).map_err(|e| e.to_string())?;
     Ok(all_ok)
+}
+
+/// REQ: FLT-020 — the address that supplied a list's copy, as the API says it.
+pub(crate) fn served_from(
+    spec: &ListSpec,
+    meta: &ListMeta,
+) -> Option<telltale_api::model::ListServedFrom> {
+    telltale_filter::fetch::served(spec, meta).map(|s| telltale_api::model::ListServedFrom {
+        role: s.origin.label().to_owned(),
+        host: telltale_filter::fetch::host_of(&s.address).to_owned(),
+        fallback: s.fallback,
+        since_unix_seconds: s.since,
+        address_error: s.address_error,
+    })
 }
 
 /// `telltale lists check`: parse stored sources and report (FLT-001, `spec/05` §6 stats).
@@ -1577,6 +1610,7 @@ mod outbound_proxy_tests {
             refresh: Duration::from_hours(24),
             max_bytes: 1 << 20,
             enabled: true,
+            addresses: telltale_filter::fetch::ListAddresses::default(),
         };
         assert_eq!(fetcher.refresh_one(&spec).await, Outcome::Updated);
         assert_eq!(
@@ -1623,6 +1657,7 @@ mod outbound_proxy_tests {
             refresh: Duration::from_hours(24),
             max_bytes: 1 << 20,
             enabled: true,
+            addresses: telltale_filter::fetch::ListAddresses::default(),
         };
         assert_eq!(fetcher.refresh_one(&spec).await, Outcome::Updated);
         assert_eq!(

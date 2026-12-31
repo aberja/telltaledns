@@ -15,7 +15,7 @@
     showIf?: (values: Record<string, unknown>) => boolean;
     /** `multi` only: an empty list is left out of the body, as for every other kind of field (UPS-013: `backup`). */
     omitEmpty?: boolean;
-    /** `multi` only: when set, offers an explicit "use default / all" toggle so `null` (omitted) and `[]` (explicit empty) are distinct. */
+    /** `multi` and `lines`: when set, offers an explicit "use default / all" toggle so `null` (omitted) and `[]` (explicit empty) are distinct. */
     nullableLabel?: string;
     /** How `select`/`multi` options read (CLU-013: node IDs by their site or pod). */
     optionLabels?: Record<string, string>;
@@ -371,7 +371,7 @@
       if (f.fromText && (!f.showIf || f.showIf(v))) v[f.key] = f.fromText(texts[f.key] ?? '');
     }
     const isEmpty = (f: Field, x: unknown) =>
-      x === '' || x === null || x === undefined || (Array.isArray(x) && x.length === 0 && (f.type !== 'multi' || f.omitEmpty));
+      x === '' || x === null || x === undefined || (Array.isArray(x) && x.length === 0 && ((f.type !== 'multi' && !f.nullableLabel) || f.omitEmpty));
     const stored = (editing!.entry?.definition ?? {}) as Record<string, unknown>;
     for (const f of fields) {
       // A hidden type-specific field is omitted so switching types never sends stale fields.
@@ -695,14 +695,26 @@
                 bind:value={texts[f.key]}
               ></textarea>
             {:else if f.type === 'lines'}
-              <textarea
-                rows="4"
-                class="mono"
-                placeholder={f.placeholder}
-                aria-label={label}
-                value={lines(editing.values[f.key])}
-                oninput={(ev) => (editing!.values[f.key] = toLines((ev.currentTarget as HTMLTextAreaElement).value))}
-              ></textarea>
+              <!-- REQ: FLT-020 — "use the default" (omitted) and an empty list are two answers. -->
+              {#if f.nullableLabel}
+                <label class="check">
+                  <input
+                    type="checkbox"
+                    checked={editing.values[f.key] == null}
+                    onchange={(ev) => (editing!.values[f.key] = (ev.currentTarget as HTMLInputElement).checked ? null : [])}
+                  />{f.nullableLabel}
+                </label>
+              {/if}
+              {#if !f.nullableLabel || editing.values[f.key] != null}
+                <textarea
+                  rows="4"
+                  class="mono"
+                  placeholder={f.placeholder}
+                  aria-label={label}
+                  value={lines(editing.values[f.key])}
+                  oninput={(ev) => (editing!.values[f.key] = toLines((ev.currentTarget as HTMLTextAreaElement).value))}
+                ></textarea>
+              {/if}
             {:else if f.type === 'bool'}
               <input type="checkbox" role="switch" bind:checked={editing.values[f.key] as boolean} aria-label={label} />
             {:else if f.type === 'number'}

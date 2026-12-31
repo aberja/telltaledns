@@ -973,6 +973,36 @@ pub(crate) fn rule_labels(
     (Some(list), Some(kind.to_owned()))
 }
 
+/// REQ: FLT-020 — what the Lists page says about a list's other addresses: the addresses tried
+/// when `url` fails, where they come from, which one supplied the copy, and its publication date.
+fn list_addresses(
+    l: &telltale_config::FilterList,
+    spec: Option<&telltale_filter::fetch::ListSpec>,
+    meta: Option<&telltale_filter::fetch::ListMeta>,
+) -> (
+    Vec<String>,
+    Option<String>,
+    Option<telltale_api::model::ListServedFrom>,
+    Option<u64>,
+) {
+    let fallbacks = spec.map_or(&[][..], |s| s.addresses.fallbacks.as_slice());
+    let from = (!fallbacks.is_empty()).then(|| {
+        if l.mirrors.is_some() {
+            "configured"
+        } else {
+            "known"
+        }
+        .to_owned()
+    });
+    (
+        fallbacks.iter().map(|f| f.url.clone()).collect(),
+        from,
+        spec.zip(meta)
+            .and_then(|(s, m)| crate::lists::served_from(s, m)),
+        meta.filter(|m| m.has_content()).and_then(|m| m.published),
+    )
+}
+
 /// REQ: OBS-023 (T12.3, ADR-112) — days since an enabled URL list's content last changed, when
 /// longer than its limit (the list's `stale_after_days`, else `[filter]`'s; 0 = never). Files
 /// and inline rules change when you change them: never stale.
@@ -3424,10 +3454,13 @@ impl Backend for ApiBackend {
         // the cluster's (`list_hits`); a caller that reads this directly, like the support
         // package, still gets this node's.
         let decided = self.src.shadow.decided();
+        // REQ: FLT-020 — each list's addresses, as the fetcher has them.
+        let specs = telltale_filter::fetch::ListSpec::from_config(&cfg);
         cfg.list
             .iter()
             .map(|l| {
                 let meta = status.iter().find(|(n, _)| *n == *l.name).map(|(_, m)| m);
+                let spec = specs.iter().find(|s| s.name == *l.name);
                 let id = compiled
                     .as_ref()
                     .and_then(|m| m.lists.iter().position(|x| x.name == *l.name));
@@ -3470,6 +3503,8 @@ impl Backend for ApiBackend {
                     .or(l.path.as_ref())
                     .map_or_else(|| "inline".to_owned(), ToString::to_string);
                 let state = crate::lists::state_of(meta);
+                let (mirrors, mirrors_from, served_from, published_unix_seconds) =
+                    list_addresses(l, spec, meta);
                 ListInfo {
                     name: l.name.to_string(),
                     kind: label(&l.kind),
@@ -3489,6 +3524,10 @@ impl Backend for ApiBackend {
                     last_checked_unix_seconds: meta.and_then(|m| m.last_attempt),
                     last_changed_unix_seconds: meta.and_then(|m| m.last_changed),
                     stale_days: stale_days(&cfg.filter, l, meta.and_then(|m| m.last_changed)),
+                    mirrors,
+                    mirrors_from,
+                    served_from,
+                    published_unix_seconds,
                 }
             })
             .collect()
@@ -8860,6 +8899,13 @@ fn plan_singleton(
                     .into(),
             );
         }
+        // REQ: FLT-020, CLU-010 — a member on an earlier version refuses the key.
+        if w.kind == ManagedKind::FilterSettings
+            && !change.merged.filter.known_mirrors
+            && let Some(n) = crate::site_scope::key_warning(src, "known_mirrors", true)
+        {
+            warnings.push(n);
+        }
         // REQ: OBS-047 — what the answer should not leave to be guessed.
         if w.kind == ManagedKind::AnomalySettings {
             warnings.extend(anomaly_settings_warnings(src, &change.merged));
@@ -10263,6 +10309,20 @@ fn plan_override(
         && w.body.is_some()
         && let Some(n) =
             crate::site_scope::alert_kind_warning(src, newer_alert_kind(&merged.alerts.rule, &name))
+    {
+        warnings.push(n);
+    }
+    // REQ: FLT-020, CLU-010 — a member on an earlier version refuses a list's `mirrors`.
+    if w.kind == ManagedKind::List
+        && w.body.is_some()
+        && let Some(n) = crate::site_scope::key_warning(
+            src,
+            "mirrors",
+            merged
+                .list
+                .iter()
+                .any(|l| l.name.as_str() == name && l.mirrors.is_some()),
+        )
     {
         warnings.push(n);
     }
@@ -12002,6 +12062,7 @@ mod stale_tests {
             refresh_secs: None,
             max_bytes: None,
             stale_after_days: own,
+            mirrors: None,
         };
         let days = |d: u64| Some(now - d * 86_400 - 60);
         assert_eq!(stale_days(&filter, &list(true, None), days(31)), Some(31));

@@ -423,6 +423,11 @@ pub trait Backend: Send + Sync + 'static {
     /// Configured lists; `GET /api/v1/lists` fills each one's `hits` from
     /// [`Backend::list_hits`].
     fn lists(&self) -> Vec<ListInfo>;
+    /// REQ: FLT-020 — the rows of `GET /api/v1/lists`: [`Backend::lists`], with a cluster
+    /// replica's download state taken from the primary, which downloads the lists.
+    fn list_rows(&self) -> Vec<ListInfo> {
+        self.lists()
+    }
     /// REQ: OBS-009 (T7.14) — queries each list blocked or allowed since start, by list name:
     /// this node's, and in a cluster every node's added up (the nodes serving DNS needn't be
     /// the one serving the API).
@@ -2873,7 +2878,7 @@ async fn lists(
     // few or no queries itself.
     let items = blocking(move || {
         let hits = bk.list_hits();
-        let mut items = bk.lists();
+        let mut items = bk.list_rows();
         for l in &mut items {
             l.hits = hits.get(&l.name).copied().unwrap_or(0);
             // REQ: API-002, FLT-004 (ADR-261) — a list's address without the credentials in it.
@@ -2888,6 +2893,16 @@ async fn lists(
                 // was refused, never text of the line the reason quotes. People keep the whole
                 // message, to put the list right.
                 l.error = Some(config_api::error_without_text(e));
+            }
+            // REQ: FLT-020, API-002 — as `source`, and as `error` for an agent.
+            for m in &mut l.mirrors {
+                *m = secret_fields::hide_url_credentials(m);
+            }
+            if agent
+                && let Some(from) = &mut l.served_from
+                && let Some(e) = &from.address_error
+            {
+                from.address_error = Some(config_api::error_without_text(e));
             }
         }
         Ok(items)

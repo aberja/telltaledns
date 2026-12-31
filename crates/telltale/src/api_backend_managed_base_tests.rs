@@ -6692,3 +6692,26 @@ async fn flt_019_a_git_node_is_told_what_to_keep() {
     );
     assert_eq!(loaded.group[0].blocked_services[0].as_str(), "games");
 }
+
+/// REQ: FLT-020, API-002 — a `mirrors` edit changes what can be downloaded and blocked, so a
+/// change shows it before and after, as a `url` edit does (the audit log stores the same two).
+#[tokio::test]
+async fn flt_020_a_mirrors_edit_shows_in_the_change() {
+    let n = Node::standalone(config(REMOVABLE));
+    let url = "https://lists.example/a.txt";
+    n.write(ManagedKind::List, "mine", Some(json!({ "url": url })))
+        .await
+        .unwrap();
+    let mirrors = json!(["https://mirror.example/a.txt"]);
+    let c = dry(
+        &n,
+        ManagedKind::List,
+        "mine",
+        Some(json!({ "url": url, "mirrors": mirrors })),
+    )
+    .await
+    .unwrap();
+    let (before, after) = (c.before.unwrap(), c.after.unwrap());
+    assert_eq!(before.get("mirrors"), None, "{before}");
+    assert_eq!(after.get("mirrors"), Some(&mirrors), "{after}");
+}

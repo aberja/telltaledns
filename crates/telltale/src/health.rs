@@ -1029,6 +1029,10 @@ mod tests {
             last_checked_unix_seconds: None,
             last_changed_unix_seconds: None,
             stale_days,
+            mirrors: Vec::new(),
+            mirrors_from: None,
+            served_from: None,
+            published_unix_seconds: None,
         };
         let ups = [
             up("quad9", &["default"], "open"),
@@ -1848,6 +1852,10 @@ mod tests {
             last_checked_unix_seconds: None,
             last_changed_unix_seconds: None,
             stale_days: None,
+            mirrors: Vec::new(),
+            mirrors_from: None,
+            served_from: None,
+            published_unix_seconds: None,
         };
         let lists = [
             failing(
@@ -1920,6 +1928,10 @@ mod tests {
             last_checked_unix_seconds: None,
             last_changed_unix_seconds: None,
             stale_days: None,
+            mirrors: Vec::new(),
+            mirrors_from: None,
+            served_from: None,
+            published_unix_seconds: None,
         };
         let stale = ListInfo {
             name: "old".into(),

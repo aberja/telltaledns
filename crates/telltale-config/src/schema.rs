@@ -1987,6 +1987,11 @@ pub struct FilterList {
     /// Local file, re-read on every refresh.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path: Option<SafeString>,
+    /// REQ: FLT-020 (ADR-337) — other `https://` addresses of the same list, tried in order when
+    /// `url` fails (at most 4, without a user name, password or query). Left out: the built-in
+    /// mirrors, if `url` is one TelltaleDNS knows. `[]`: no mirrors for this list.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mirrors: Option<Vec<SafeString>>,
     /// Inline rules, one per entry, in any supported syntax.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub rules: Vec<SafeString>,
@@ -2084,6 +2089,12 @@ pub struct FilterConfig {
     /// "stale": its source may be abandoned while still answering (health reason `list_stale`,
     /// alert rule `list_stale`). 0 = never. Per list: `stale_after_days`.
     pub stale_after_days: u32,
+    /// REQ: FLT-020 (ADR-337) — when a list TelltaleDNS knows can't be fetched from its `url`,
+    /// fetch it from the author's other addresses (today: `HaGeZi`'s block lists, on GitHub, GitLab
+    /// and Codeberg). On by default; `false`: never contact a list address that isn't in the
+    /// configuration. A list's own `mirrors` are used either way. Applies without a restart.
+    #[serde(skip_serializing_if = "is_true")]
+    pub known_mirrors: bool,
 }
 
 impl Default for FilterConfig {
@@ -2102,6 +2113,7 @@ impl Default for FilterConfig {
             compile_memory: ByteSize::mib(128),
             fsync: true,
             stale_after_days: 30,
+            known_mirrors: true,
         }
     }
 }

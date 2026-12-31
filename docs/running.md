@@ -219,6 +219,9 @@ Moved to [Devices, groups and local names](running/devices-and-groups.md#local-z
 ## Filter lists
 Moved to [Blocking and allowing](running/blocking.md#filter-lists).
 
+### Mirrors
+Moved to [Blocking and allowing](running/blocking.md#mirrors).
+
 ### List syntax
 Moved to [Blocking and allowing](running/blocking.md#list-syntax).
 

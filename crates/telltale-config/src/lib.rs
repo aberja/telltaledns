@@ -17,6 +17,7 @@ pub mod alert_fields;
 mod depth;
 pub mod devices_csv;
 mod env;
+pub mod mirrors;
 pub mod mute;
 pub mod safesearch;
 pub mod schedule;

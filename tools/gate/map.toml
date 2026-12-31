@@ -572,7 +572,7 @@ why = "the three bench test files nothing in CI runs (test_multisource is Linux 
 
 [step.size-proxy]
 tier = "T5"
-cmd = "# runner: the release-size job (cargo build --release -p telltale, strip, gzip -9; ADR-287, ADR-309) on this head and on the base; CI's image job measures the real image against the 17.00 MiB cap (ADR-327)"
+cmd = "# runner: the release-size job (cargo build --release -p telltale, strip, gzip -9; ADR-287, ADR-309) on this head and on the base; CI's image job measures the real image against the 17.50 MiB cap (ADR-337)"
 manual = true
 why = "the binary's compressed size against the image cap"
 
@@ -1018,7 +1018,12 @@ tests = [{ crate = "telltale", filter = "identify" }]
 
 [[reader]]
 globs = ["presets/lists.toml"]
-tests = [{ crate = "telltale-api" }]
+tests = [{ crate = "telltale-api" }, { crate = "telltale-filter", test = "lists_online" }]
+
+[[reader]]
+globs = ["presets/list-mirrors.toml"]
+embedded = true
+tests = [{ crate = "telltale-config", filter = "mirrors" }]
 
 [[reader]]
 globs = ["fuzz/seeds/prefetch_plan/**"]

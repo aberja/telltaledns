@@ -458,6 +458,10 @@ impl Backend for Fake {
             last_checked_unix_seconds: None,
             last_changed_unix_seconds: None,
             stale_days: None,
+            mirrors: Vec::new(),
+            mirrors_from: None,
+            served_from: None,
+            published_unix_seconds: None,
         };
         vec![list("ads"), list("quiet")]
     }

@@ -650,18 +650,26 @@ pub(crate) fn strip_upstream(u: &mut Upstream) -> Option<Vec<String>> {
     Some(fields)
 }
 
-/// A list without the credentials in its address: whether it changed, or `None` when the address
-/// cannot be read (see [`strip_address`]).
-pub(crate) fn strip_list(l: &mut FilterList) -> Option<bool> {
-    let Some(url) = l.url.as_mut() else {
-        return Some(false);
-    };
-    let stripped = strip_address(url.as_str(), Shape::Web, None)?;
-    if stripped == url.as_str() {
-        return Some(false);
+/// A list without the credentials in its addresses (`url`, `mirrors`): the fields that had
+/// something taken out, or `None` when an address cannot be read (see [`strip_address`]).
+pub(crate) fn strip_list(l: &mut FilterList) -> Option<Vec<String>> {
+    let mut fields = Vec::new();
+    if let Some(url) = l.url.as_mut() {
+        let stripped = strip_address(url.as_str(), Shape::Web, None)?;
+        if stripped != url.as_str() {
+            *url = safe(&stripped)?;
+            fields.push("url".to_owned());
+        }
     }
-    *url = safe(&stripped)?;
-    Some(true)
+    // REQ: FLT-020 — validation refuses a credential in a mirror; taken out all the same.
+    for (i, m) in l.mirrors.iter_mut().flatten().enumerate() {
+        let stripped = strip_address(m.as_str(), Shape::Web, None)?;
+        if stripped != m.as_str() {
+            *m = safe(&stripped)?;
+            fields.push(format!("mirrors[{i}]"));
+        }
+    }
+    Some(fields)
 }
 
 /// A forwarded domain's servers as the file writes them, and the indexes of those that had
@@ -857,9 +865,9 @@ fn build_plain(input: &Input<'_>, base: &Config, classes: Option<&Classes>) -> S
                     } else {
                         let mut l = l.clone();
                         match strip_list(&mut l) {
-                            Some(changed) => {
-                                if changed {
-                                    note(&mut removed, kind, name, vec!["url".to_owned()]);
+                            Some(fields) => {
+                                if !fields.is_empty() {
+                                    note(&mut removed, kind, name, fields);
                                 }
                                 file.list.push(l);
                             }

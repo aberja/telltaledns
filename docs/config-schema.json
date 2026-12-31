@@ -1962,6 +1962,10 @@
           "type": "boolean",
           "default": true
         },
+        "known_mirrors": {
+          "description": "REQ: FLT-020 (ADR-337) — when a list TelltaleDNS knows can't be fetched from its `url`,\nfetch it from the author's other addresses (today: `HaGeZi`'s block lists, on GitHub, GitLab\nand Codeberg). On by default; `false`: never contact a list address that isn't in the\nconfiguration. A list's own `mirrors` are used either way. Applies without a restart.",
+          "type": "boolean"
+        },
         "max_invalid_percent": {
           "description": "A download is refused, and the previous copy kept, when more than this percentage of its\nrule-bearing lines is invalid (a JSON error page, a compressed body, or a mirror that\nchanged format parses mostly to invalid lines). Cosmetic and unsupported rules don't\ncount as invalid. 50 = refuse when invalid lines outnumber rules; 0 = refuse any list\nwith an invalid line; 100 = accept anything that isn't empty or HTML.",
           "type": "integer",
@@ -2053,6 +2057,17 @@
               "type": "null"
             }
           ]
+        },
+        "mirrors": {
+          "description": "REQ: FLT-020 (ADR-337) — other `https://` addresses of the same list, tried in order when\n`url` fails (at most 4, without a user name, password or query). Left out: the built-in\nmirrors, if `url` is one TelltaleDNS knows. `[]`: no mirrors for this list.",
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "string",
+            "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*$"
+          }
         },
         "mode": {
           "description": "REQ: OBS-018 (T11.5) — `enforce` (the default) blocks; `shadow` compiles the list but\nnever blocks with it: what it would have blocked is counted (Lists page), so a new list\ncan be judged before it's turned on. Block lists only.",

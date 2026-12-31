@@ -60,6 +60,14 @@ pub struct Conditional {
     pub last_modified: Option<String>,
 }
 
+impl Conditional {
+    /// No validator: the request is unconditional.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.etag.is_none() && self.last_modified.is_none()
+    }
+}
+
 #[derive(Debug)]
 pub enum Response {
     /// 304: the stored copy is current.
@@ -88,6 +96,8 @@ pub enum FailedAt {
     Connect,
     /// At the proxy, or between this host and the server through it.
     Proxy(ProxyFailure),
+    /// The body is over the caller's size limit.
+    TooLarge,
     Other,
 }
 
@@ -468,7 +478,7 @@ impl Client {
             .and_then(|v| v.parse::<u64>().ok())
             && len > max_bytes
         {
-            return Err(HttpError::fatal(too_big(max_bytes)));
+            return Err(HttpError::fatal(too_big(max_bytes)).at(FailedAt::TooLarge));
         }
         let mut body = resp.into_body();
         let mut data = Vec::new();
@@ -476,7 +486,7 @@ impl Client {
             let frame = frame.map_err(|e| HttpError::retry(format!("reading body: {e}")))?;
             if let Some(chunk) = frame.data_ref() {
                 if data.len() as u64 + chunk.len() as u64 > max_bytes {
-                    return Err(HttpError::fatal(too_big(max_bytes)));
+                    return Err(HttpError::fatal(too_big(max_bytes)).at(FailedAt::TooLarge));
                 }
                 data.extend_from_slice(chunk);
             }

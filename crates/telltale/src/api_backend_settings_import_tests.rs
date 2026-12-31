@@ -1932,6 +1932,8 @@ const NOT_PATH_VALUED: &[&str] = &[
     "FilterList.refresh_secs",
     "FilterList.max_bytes",
     "FilterList.stale_after_days",
+    // REQ: FLT-020 — `https://` addresses only, by validation: never a file or a program.
+    "FilterList.mirrors",
     // REQ: FLT-019 — a service: names and domains only.
     "ServiceConfig.id",
     "ServiceConfig.name",
