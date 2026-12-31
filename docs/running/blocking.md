@@ -7,12 +7,14 @@ Back to [running.md](../running.md).
 ## Filter lists
 > **Status:** lists are downloaded, compiled, and **enforced** per client group, including names reached through a CNAME.
 
+> **HaGeZi lists you added earlier:** their address at `raw.githubusercontent.com/hagezi/dns-blocklists/` stopped working on 31 December 2026. Change each list's `url` to the author's GitLab mirror: `https://gitlab.com/hagezi/mirror/-/raw/main/dns-blocklists/`, followed by the same folder and file name. Until then TelltaleDNS keeps blocking with the last copy it saved; a list with no saved copy blocks nothing.
+
 Open **Lists → Manage lists → Suggested lists** to browse the starter blocklists, or pick one from **Start from a suggested list** inside the **Add list** drawer. Choose **Add** to enforce a list, **Add in shadow mode** to count what it would block, or **Customize…** to pre-fill the **Add list** form before checking and applying. The picker recognizes configured lists by name or URL, including lists added in a file. Each choice saves a normal list configuration with its own URL. In a GitOps cluster, add the displayed URL to a `[[list]]` entry in Git (or use **Add list** to generate the TOML snippet).
 
 ```toml
 [[list]]
 name = "hagezi-pro"                     # ID: lowercase letters, digits, - and _
-url = "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/adblock/pro.txt"
+url = "https://gitlab.com/hagezi/mirror/-/raw/main/dns-blocklists/adblock/pro.txt"
 
 [[list]]
 name = "family-allow"
@@ -209,7 +211,7 @@ Not sure a list is safe for your network? Add it in **shadow mode**: it's downlo
 ```toml
 [[list]]
 name = "hagezi-ultimate"
-url = "https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/wildcard/ultimate.txt"
+url = "https://gitlab.com/hagezi/mirror/-/raw/main/dns-blocklists/wildcard/ultimate.txt"
 mode = "shadow"          # enforce (the default) or shadow
 ```
 - **What you see:** the **Lists** page marks it *shadow*, and **Would have blocked** shows, per shadow list, how many queries it would have blocked, from how many devices, the names most often, and the last one. When those are names you want gone, change `mode` to `enforce` (or edit the list on the Lists page). `GET /api/v1/analytics/shadow-lists`, the MCP tool `shadow_lists`, and `telltale_list_shadow_hits_total{list}` have the same.

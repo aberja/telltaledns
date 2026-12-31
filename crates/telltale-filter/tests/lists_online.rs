@@ -19,15 +19,15 @@ const LISTS: &[(&str, &str)] = &[
     ),
     (
         "hagezi-pro-adblock",
-        "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/adblock/pro.txt",
+        "https://gitlab.com/hagezi/mirror/-/raw/main/dns-blocklists/adblock/pro.txt",
     ),
     (
         "hagezi-pro-wildcard",
-        "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/wildcard/pro.txt",
+        "https://gitlab.com/hagezi/mirror/-/raw/main/dns-blocklists/wildcard/pro.txt",
     ),
     (
         "hagezi-pro-onlydomains",
-        "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/wildcard/pro-onlydomains.txt",
+        "https://gitlab.com/hagezi/mirror/-/raw/main/dns-blocklists/wildcard/pro-onlydomains.txt",
     ),
     ("oisd-small", "https://small.oisd.nl/"),
     ("oisd-big-domains", "https://big.oisd.nl/domainswild2"),

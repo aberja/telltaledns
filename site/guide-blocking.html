@@ -56,7 +56,7 @@
     <div class="panel" id="add-file"><h3>Config file</h3>
 <pre><code>[[list]]
 name = "hagezi-pro"                     # lowercase letters, digits, - and _
-url = "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/adblock/pro.txt"
+url = "https://gitlab.com/hagezi/mirror/-/raw/main/dns-blocklists/adblock/pro.txt"
 
 [[list]]
 name = "family-allow"
@@ -76,7 +76,7 @@ rules = ["||ads.example.com^", "@@||cdn.example.com^"]</code></pre>
 
     <div class="panel" id="add-api"><h3>API / CLI</h3>
       <p><code>PUT /api/v1/lists/{name}</code> takes the same fields as <code>[[list]]</code>; add <code>?dryRun=true</code> to preview. <code>POST /api/v1/checks/list</code> tests a draft without saving it. <code>POST /api/v1/lists/{name}/check</code> and <code>POST /api/v1/lists/{name}/refresh</code> are <b>Check now</b> and <b>Refresh now</b> for a saved list. An agent token may check a list with <code>config:write:lists</code> (the MCP tool <code>check_configured_list</code>); Refresh now is an operator's button, and agent tokens are refused. A <code>path</code> (a file on the node) is set by an administrator; URL lists and inline rules need only the operator role.</p>
-<pre><code>telltale ctl put lists/hagezi-pro --data '{"url": "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/adblock/pro.txt"}'
+<pre><code>telltale ctl put lists/hagezi-pro --data '{"url": "https://gitlab.com/hagezi/mirror/-/raw/main/dns-blocklists/adblock/pro.txt"}'
 telltale ctl lists                      # with unique names and hits
 telltale ctl lists check hagezi-pro     # does it download now? changes nothing
 telltale ctl lists refresh hagezi-pro   # refresh this one list now</code></pre>
@@ -245,7 +245,7 @@ window = [{ days = ["weekdays"], start = "08:00", end = "15:00" }]</code></pre>
   <p>Not sure a list is safe for your network? Add it in <b>shadow mode</b>: it's downloaded and checked like any other, but never blocks.</p>
 <pre><code>[[list]]
 name = "hagezi-ultimate"
-url = "https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/wildcard/ultimate.txt"
+url = "https://gitlab.com/hagezi/mirror/-/raw/main/dns-blocklists/wildcard/ultimate.txt"
 mode = "shadow"          # enforce (the default) or shadow</code></pre>
   <ol class="steps">
     <li class="step"><b>Add it in shadow mode</b>: <b>Mode</b> → <b>shadow</b> on the Lists page, or <code>mode = "shadow"</code> in the file.</li>
