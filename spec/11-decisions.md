@@ -7557,14 +7557,14 @@ REQ: DNS-011, NFR-004.
 
 Every other record counts as before. So a signature of a set that is bogus, indeterminate or insecure, of a set that isn't there (another owner or type), or without a verified signature beside it, still keeps the answer from being secure or insecure; and an answer marked bogus by the wildcard rules (ADR-188, ADR-195) stays bogus. No record is added to or removed from an answer.
 
-**Why nothing is gained by an attacker:** the records that are served with AD are those the library verified, as before. A signature isn't data a resolver authenticates: one added on the path to a proven set is now passed on to clients that set DO beside the verified one (before, its presence withheld AD), and a client that validates checks it itself. The wildcard and denial rules read secure signatures only.
+**Why nothing is gained by an attacker:** no record becomes secure through this rule; which ones are is the library's verification, as before. A signature isn't data a resolver authenticates: one added on the path to a proven set is now passed on to clients that set DO beside the verified one (before, its presence withheld AD), and a client that validates checks it itself. Our wildcard and denial rules read secure signatures only.
 
 **Consequences:**
 - Answers of such zones are secure with AD, are counted as secure, and teach the NSEC ranges of RFC 8198 where the zone uses NSEC (an answer synthesized from them carries the verified signature of each set only).
 - An unsigned-zone proof now succeeds under a parent that signs this way.
 - A wildcard answer with a second, unverified signature and its proof is secure (ADR-188 served it indeterminate).
 - Not changed: in a signed zone delegated without a DS (nothing in it can be verified from the root), an answer with several signatures per set is indeterminate, where one with a single signature is insecure. Both are served without AD; a link of a CNAME chain in such a zone, when the chain has to be validated link by link, stays bogus. Leaving signatures out there would turn an undecided answer into an insecure one; a separate decision.
-- Cost: on cache misses with validation on only; for each unused signature, one pass over its section.
+- Cost: on cache misses with validation on only. An answer without an unused signature is read as before and allocates nothing; with one, the section is read once more, once per verdict, to list its proven record sets (not once per signature: an answer can carry many).
 
 **Alternatives considered:**
 - *Leave out every indeterminate signature:* simpler, but a signature of nothing proven would no longer count.

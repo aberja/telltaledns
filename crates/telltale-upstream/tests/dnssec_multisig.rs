@@ -51,6 +51,8 @@ enum Sigs {
     Stripped,
     /// Signed, then the data was changed.
     Changed,
+    /// Signed, then a record was added to the set.
+    Added,
     /// Good, plus a signature of a type that has no record there.
     OfAbsentType,
     /// Good, plus a signature owned by a name that has no record of its type.
@@ -316,13 +318,17 @@ impl Zones {
                 let absent = [record(&n("moved.test."), records[0].data.clone())];
                 sigs.push(signature(&absent, &self.keys[0].0, hour));
             }
-            Sigs::Good | Sigs::Expired | Sigs::Changed => {}
+            Sigs::Good | Sigs::Expired | Sigs::Changed | Sigs::Added => {}
         }
         let mut out = records;
         if how == Sigs::Changed {
             for r in &mut out {
                 r.data = changed(&r.data);
             }
+        }
+        if how == Sigs::Added {
+            let other = record(&out[0].name, changed(&out[0].data));
+            out.push(other);
         }
         out.extend(sigs);
         out
@@ -776,7 +782,7 @@ async fn dns_011_multisig_one_verified_signature_is_enough() {
     .await;
 }
 
-/// REQ: DNS-011 (ADR-334) — a set with no verified signature, or changed data under good ones,
+/// REQ: DNS-011 (ADR-334) — a set with no verified signature, or changed or added data under good ones,
 /// makes every answer that needs it bogus, with three signatures as with one; the other answers
 /// stay as they are. For a denial behind a CNAME, whose verdict ADR-195 decides, this checks only
 /// that it is never secure and has no AD.
@@ -788,6 +794,7 @@ async fn dns_011_multisig_unproven_sets_stay_bogus() {
         Sigs::Expired,
         Sigs::Stripped,
         Sigs::Changed,
+        Sigs::Added,
     ];
     let which = [Sets::Every, Sets::Aliases, Sets::Addresses, Sets::Denials];
     let mut shapes = Vec::new();

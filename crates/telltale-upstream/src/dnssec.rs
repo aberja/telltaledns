@@ -48,7 +48,7 @@ use hickory_net::proto::dnssec::{Proof, TrustAnchors};
 use hickory_net::proto::op::{
     DnsRequest, DnsRequestOptions, DnsResponse, Edns, Message, OpCode, Query, ResponseCode,
 };
-use hickory_net::proto::rr::{Name, RData, Record, RecordType, RecordTypeSet};
+use hickory_net::proto::rr::{LowerName, Name, RData, Record, RecordType, RecordTypeSet};
 use hickory_net::proto::serialize::binary::BinEncodable as _;
 use hickory_net::runtime::TokioRuntimeProvider;
 use hickory_net::{DnsHandle, NetError};
@@ -3537,38 +3537,44 @@ fn is_transport(e: &NetError) -> bool {
     }
 }
 
-/// REQ: DNS-011 (RFC 4035 §5.3.3, RFC 6840 §5.4 and §5.11; ADR-334) — `r`, a record of `section`,
-/// is a signature that says nothing about the answer: the validation library didn't use it (it
-/// marks only the one signature it proved a record set with; `r` is left indeterminate), and the
-/// record set `r` covers, by owner and type, is in `section`, every record of it secure, beside
-/// another signature of it that is secure. A zone that signs with more than one key or algorithm
-/// sends such signatures with every record set. False for every other record: a signature of a
-/// record set that isn't secure (insecure included), of one that isn't there, of one without a
-/// secure signature, and one marked anything but indeterminate.
-fn spare_signature(r: &Record, section: &[Record]) -> bool {
-    let RData::DNSSEC(DNSSECRData::RRSIG(s)) = &r.data else {
-        return false;
-    };
-    let covered = s.input().type_covered;
-    if r.proof != Proof::Indeterminate || covered == RecordType::RRSIG {
-        return false;
-    }
-    let (mut records, mut verified) = (false, false);
-    for o in section.iter().filter(|o| o.name == r.name) {
-        if o.record_type() == covered {
-            if o.proof != Proof::Secure {
-                return false;
-            }
-            records = true;
-        } else {
-            verified |= o.proof == Proof::Secure && rrsig_covers(o, covered);
+/// REQ: DNS-011 (RFC 4035 §5.3.3, RFC 6840 §5.4 and §5.11; ADR-334) — the record sets of `section`,
+/// by owner and covered type, beside which a signature the validation library didn't use says
+/// nothing about the answer: the set is there, every record of it is secure, and a signature of it
+/// is secure. The library marks only the one signature it proved a set with and leaves the others
+/// indeterminate, and a zone that signs with more than one key or algorithm sends them with every
+/// set. Never a set of signatures.
+///
+/// REQ: NFR-004 — one pass over the section, made once per verdict: an answer can carry many
+/// signatures, so they are looked up here and the section isn't searched for each.
+fn proven_sets(section: &[Record]) -> HashSet<(LowerName, RecordType)> {
+    #[cfg(test)]
+    PROVEN_SETS_BUILT.with(|c| c.set(c.get() + 1));
+    let key = |r: &Record, t: RecordType| (LowerName::from(&r.name), t);
+    let (mut verified, mut present, mut unproven) =
+        (HashSet::new(), HashSet::new(), HashSet::new());
+    for r in section {
+        if let RData::DNSSEC(DNSSECRData::RRSIG(s)) = &r.data
+            && r.proof == Proof::Secure
+        {
+            verified.insert(key(r, s.input().type_covered));
         }
+        if r.proof != Proof::Secure {
+            unproven.insert(key(r, r.record_type()));
+        }
+        present.insert(key(r, r.record_type()));
     }
-    records && verified
+    verified.retain(|k| k.1 != RecordType::RRSIG && present.contains(k) && !unproven.contains(k));
+    verified
 }
 
-/// The weakest proof among the records that answer the question, spare signatures left out
-/// ([`spare_signature`]).
+#[cfg(test)]
+thread_local! {
+    /// Test-only: how many times [`proven_sets`] has run on this thread.
+    static PROVEN_SETS_BUILT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// The weakest proof among the records that answer the question. A signature left indeterminate
+/// beside a proven record set isn't counted ([`proven_sets`]).
 fn verdict(m: &Message) -> Verdict {
     let records = if m.answers.is_empty() {
         &m.authorities
@@ -3584,7 +3590,17 @@ fn verdict(m: &Message) -> Verdict {
         };
     }
     let mut worst = Verdict::Secure;
-    for r in records.iter().filter(|r| !spare_signature(r, records)) {
+    // Built for the first indeterminate signature, so an answer without one makes nothing.
+    let mut proven = None;
+    for r in records {
+        if let RData::DNSSEC(DNSSECRData::RRSIG(s)) = &r.data
+            && r.proof == Proof::Indeterminate
+            && proven
+                .get_or_insert_with(|| proven_sets(records))
+                .contains(&(LowerName::from(&r.name), s.input().type_covered))
+        {
+            continue;
+        }
         let v = match r.proof {
             Proof::Secure => Verdict::Secure,
             Proof::Insecure => Verdict::Insecure,
@@ -5627,6 +5643,11 @@ mod tests {
                 V::Indeterminate,
             ),
             (
+                "insecure records beside a secure signature",
+                vec![a(P::Insecure), used(P::Secure), spare()],
+                V::Indeterminate,
+            ),
+            (
                 "the set is bogus",
                 vec![a(P::Bogus), used(P::Secure), spare()],
                 V::Bogus,
@@ -5689,6 +5710,31 @@ mod tests {
             want.push((what, verdict_wanted, verdict_wanted));
         }
         assert_eq!(got, want);
+
+        // REQ: NFR-004 — a flood of unused signatures, of the proven set or of a type that isn't
+        // there: the section is read once per verdict, not once per signature, and not at all
+        // without one.
+        for (what, covered, verdict_wanted, built) in [
+            ("of the proven set", Some(RecordType::A), V::Secure, 1),
+            (
+                "of a type that isn't there",
+                Some(RecordType::TXT),
+                V::Indeterminate,
+                1,
+            ),
+            ("none", None, V::Secure, 0),
+        ] {
+            let mut m = Message::response(3, OpCode::Query);
+            m.answers = vec![a(P::Secure), used(P::Secure)];
+            if let Some(t) = covered {
+                let junk = sig("example.com.", t, P::Indeterminate);
+                m.answers.extend(std::iter::repeat_n(junk, 1500));
+            }
+            let before = PROVEN_SETS_BUILT.with(std::cell::Cell::get);
+            assert_eq!(verdict(&m), verdict_wanted, "{what}");
+            let after = PROVEN_SETS_BUILT.with(std::cell::Cell::get);
+            assert_eq!(after - before, built, "{what}");
+        }
     }
 
     // REQ: DNS-011 — the validator's record sets come back in any order; the answer is
