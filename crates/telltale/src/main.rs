@@ -79,9 +79,12 @@ mod tail;
 mod technitium;
 #[cfg(test)]
 mod test_log;
+#[cfg(test)]
+mod test_proxy;
 mod tls_policy;
 mod traces;
 mod traffic;
+mod update_proxy;
 mod updates;
 mod upstream_checks;
 mod vqlog;
@@ -818,13 +821,13 @@ fn main() -> ExitCode {
         } => Ok(if let Some(request) = request {
             // REQ: OPS-014 (ADR-182) — the root update service's lines go to its journal.
             init_journal_logging();
-            // REQ: DNS-002, UPS-001 (ADR-247) — both runs of this command dial GitHub, so both
-            // follow the node's setting: see `update_tls_setting`.
-            update_tls_setting();
-            run_update_request(&request, &result, restart)
+            // REQ: DNS-002, UPS-001, OPS-004 (ADR-247, ADR-332) — both runs of this command dial
+            // GitHub, so both follow the node's settings: see `update_settings`.
+            let found = update_settings(update_proxy::Who::Service);
+            run_update_request(&request, &result, restart, found.map(|f| f.route))
         } else {
-            update_tls_setting();
-            run_self_update(channel, check, restart, to)
+            let found = update_settings(update_proxy::Who::Hand);
+            run_self_update(channel, check, restart, to, found)
         }),
         Command::Import { command } => Ok(run_import(command)),
         Command::Backup { command } => Ok(run_backup(command)),
@@ -1360,15 +1363,18 @@ fn health(url: &str) -> Result<(), String> {
     }
 }
 
-/// REQ: DNS-002, UPS-001 (ADR-247) — `self-update` (by hand, and as the root update service) takes
-/// no `--config`, so it reads the files `telltale run` would by default (`TELLTALE_CONFIG`, else
-/// /etc/telltale/telltale.toml; the unit's `-c` is that path), read-only and best effort: a missing
-/// or broken file leaves the built-in default (hybrid on), because an update is what you run when
-/// the configuration is broken. The file is root-owned and the node can't write it
-/// (`install.sh`: 0640 root:telltale), so the root service takes no setting from a less
-/// privileged party; it takes nothing from the request file either.
-fn update_tls_setting() {
-    tls_policy::apply_from_files(&config_files(Vec::new()));
+/// REQ: DNS-002, UPS-001, OPS-004 (ADR-247, ADR-332) — `self-update` (by hand, and as the root
+/// update service) takes no `--config`, so it reads the file `telltale run` would by default
+/// (`TELLTALE_CONFIG`, else /etc/telltale/telltale.toml; the unit's `-c` is that path), once, and
+/// takes two settings from it: `[outbound] proxy` (`update_proxy`, which says why nothing may be
+/// fetched when a proxy can't be used) and the TLS one, best effort: a missing or broken file
+/// leaves the built-in default (hybrid on). It takes nothing from the request file.
+fn update_settings(who: update_proxy::Who) -> Result<update_proxy::Found, String> {
+    let found = update_proxy::from_process(who, Path::new(DEFAULT_CONFIG));
+    if let Ok(f) = &found {
+        tls_policy::apply_from_text(&f.file, &f.text);
+    }
+    found
 }
 
 fn run_self_update(
@@ -1376,7 +1382,19 @@ fn run_self_update(
     check: bool,
     restart: bool,
     to: Option<String>,
+    found: Result<update_proxy::Found, String>,
 ) -> ExitCode {
+    // Before the configuration's own trouble: a container updates by its image whatever it says.
+    let found = match selfupdate::container_refusal().map_or(found, |why| Err(why.to_owned())) {
+        Ok(f) => f,
+        Err(e) => {
+            eprintln!("error: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    if let Some(note) = &found.note {
+        eprintln!("{note}");
+    }
     let to = match to
         .map(|v| telltale_api::update_api::check_version(&v))
         .transpose()
@@ -1395,6 +1413,7 @@ fn run_self_update(
         to,
         base_url: None,
         exe: None,
+        route: found.route,
     };
     let msg = match selfupdate::run(&opts) {
         Ok(selfupdate::Outcome::UpToDate) => {
@@ -1429,7 +1448,7 @@ fn run_self_update(
             m
         }
         Err(e) => {
-            eprintln!("error: {e}");
+            eprintln!("error: {}", e.detail);
             return ExitCode::FAILURE;
         }
     };
@@ -1447,11 +1466,14 @@ struct RootHost {
     channel: Option<String>,
     /// Where the health gate asks (`TELLTALE_UPDATE_HEALTH_URL`), or why the run is refused.
     gate: Result<node_update::HealthGate, String>,
+    /// How the downloads go (`[outbound] proxy` of the node's root-owned configuration file), or
+    /// why the run is refused (ADR-332).
+    route: Result<selfupdate::Route, String>,
 }
 
 impl RootHost {
     /// This process, as the unit started it.
-    fn from_env() -> Self {
+    fn from_env(route: Result<selfupdate::Route, String>) -> Self {
         let var = |name: &str| match std::env::var(name) {
             Ok(v) => Some(v),
             Err(std::env::VarError::NotPresent) => None,
@@ -1464,7 +1486,22 @@ impl RootHost {
                 var(node_update::HEALTH_URL_ENV).as_deref(),
                 node_update::is_this_host,
             ),
+            route,
         }
+    }
+
+    /// The update to `to` as this host runs it: its downloads go the way the node's file says, or
+    /// nothing is fetched (ADR-332).
+    fn options(&self, to: &str) -> Result<selfupdate::Options, selfupdate::Failed> {
+        Ok(selfupdate::Options {
+            channel: node_update::channel_for(to),
+            check: false,
+            restart: false,
+            to: Some(to.to_owned()),
+            base_url: None,
+            exe: None,
+            route: self.route.clone()?,
+        })
     }
 
     /// The installed binary, which must sit where root alone can write.
@@ -1485,18 +1522,12 @@ impl node_update::Host for RootHost {
 
     fn ready(&mut self) -> Result<(), String> {
         self.checked_exe()?;
-        self.gate.as_ref().map(|_| ()).map_err(Clone::clone)
+        self.gate.as_ref().map(|_| ()).map_err(Clone::clone)?;
+        self.route.as_ref().map(|_| ()).map_err(Clone::clone)
     }
 
-    fn install(&mut self, to: &str) -> Result<selfupdate::Outcome, String> {
-        selfupdate::run(&selfupdate::Options {
-            channel: node_update::channel_for(to),
-            check: false,
-            restart: false,
-            to: Some(to.to_owned()),
-            base_url: None,
-            exe: None,
-        })
+    fn install(&mut self, to: &str) -> Result<selfupdate::Outcome, selfupdate::Failed> {
+        selfupdate::run(&self.options(to)?)
     }
 
     fn restart(&mut self) -> Result<(), String> {
@@ -1553,9 +1584,14 @@ impl node_update::Host for RootHost {
 }
 
 /// REQ: OPS-014 (ADR-182) — `telltale self-update --request`: the root update service's run.
-fn run_update_request(request: &Path, result: &Path, restart: bool) -> ExitCode {
+fn run_update_request(
+    request: &Path,
+    result: &Path,
+    restart: bool,
+    route: Result<selfupdate::Route, String>,
+) -> ExitCode {
     // Resolved now: once the new binary is in place, this process's own path names it.
-    let mut host = RootHost::from_env();
+    let mut host = RootHost::from_env(route);
     let served = node_update::serve_request(
         request,
         result,
@@ -2073,3 +2109,7 @@ fn run_presets(cmd: PresetsCommand) -> io::Result<ExitCode> {
         }
     }
 }
+
+#[cfg(all(test, unix))]
+#[path = "root_host_tests.rs"]
+mod root_host_tests;
