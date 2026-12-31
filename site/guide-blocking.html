@@ -229,7 +229,8 @@ window = [{ days = ["weekdays"], start = "08:00", end = "15:00" }]</code></pre>
   <div class="two">
     <div class="card">
       <h3>Blocked services</h3>
-      <p>Block a whole service for a group without finding its domains: <code>blocked_services = ["tiktok", "roblox", "fortnite"]</code> on the <code>[[group]]</code>, or <b>Groups → Manage groups → Edit → Blocked services</b>. <code>telltale services list</code> (or <code>GET /api/v1/services</code>) shows every service and its domains. The query log names the service. To block one extra domain of a service, add a quick rule.</p>
+      <p>Block a whole service for a group without finding its domains: <code>blocked_services = ["tiktok", "roblox", "fortnite"]</code> on the <code>[[group]]</code>, or <b>Groups → Manage groups → Edit → Blocked services</b>. <code>telltale services list</code> (or <code>GET /api/v1/services</code>) shows every service and its domains. The query log names the service.</p>
+      <p>Make a service of your own, or add domains to a built-in one, under <b>Groups → Blocked services</b> or with <code>[[service]]</code> (<code>id</code>, <code>name</code>, <code>rules</code>). A built-in's ID adds to it; only <code>replace = true</code> blocks less than the built-in. In a cluster, upgrade every node before the first definition, and remove your definitions before going back to an earlier version: see <a href="https://github.com/paimonsoror/telltaledns/blob/main/docs/running/devices-and-groups.md#upgrading-and-going-back">upgrading and going back</a>.</p>
     </div>
     <div class="card">
       <h3>Safe search</h3>

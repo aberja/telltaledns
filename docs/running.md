@@ -257,6 +257,12 @@ Moved to [Devices, groups and local names](running/devices-and-groups.md#example
 ### Blocked services
 Moved to [Devices, groups and local names](running/devices-and-groups.md#blocked-services).
 
+#### Your own services, and your domains on a built-in one
+Moved to [Devices, groups and local names](running/devices-and-groups.md#your-own-services-and-your-domains-on-a-built-in-one).
+
+#### Upgrading and going back
+Moved to [Devices, groups and local names](running/devices-and-groups.md#upgrading-and-going-back).
+
 ### Rewrites
 Moved to [Devices, groups and local names](running/devices-and-groups.md#rewrites).
 
