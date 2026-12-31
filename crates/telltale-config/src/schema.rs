@@ -42,6 +42,10 @@ pub struct Config {
     pub list: Vec<FilterList>,
     /// Client groups (FLT-005). A `default` group (every list) exists even if not declared.
     pub group: Vec<GroupConfig>,
+    /// REQ: FLT-019 (ADR-331) — your own blocked services, and domains added to built-in ones.
+    /// Not written while empty: a member of an earlier version refuses a key it doesn't know.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub service: Vec<ServiceConfig>,
     /// REQ: FLT-010 (T7.10) — weekly schedules that groups use (`schedules` in a group).
     pub schedule: Vec<ScheduleConfig>,
     /// REQ: OBS-038 (ADR-161) — kinds of anomaly finding muted for devices or groups. Shared by
@@ -148,6 +152,7 @@ impl Default for Config {
             local: LocalConfig::default(),
             list: Vec::new(),
             group: Vec::new(),
+            service: Vec::new(),
             schedule: Vec::new(),
             anomaly_mute: Vec::new(),
             zone: Vec::new(),
@@ -1373,6 +1378,28 @@ pub struct AnomalyMuteConfig {
 /// Most anomaly mutes a configuration may hold.
 pub const MAX_ANOMALY_MUTES: usize = 200;
 
+/// REQ: FLT-019 (ADR-331) — a `[[service]]`: a blocked service of your own, which a group
+/// (`blocked_services`) or a schedule names by its ID like a built-in one. With a built-in's ID,
+/// its domains are added to the built-in's, or take their place with `replace = true`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ServiceConfig {
+    /// 1 to 32 lowercase letters, digits, `-` and `_`, starting with a letter or digit.
+    pub id: SafeString,
+    /// The display name, 1 to 64 characters. Default: the built-in's name, else the ID.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<SafeString>,
+    /// Lowercase letters, digits and `-`. Default: the built-in's category, else `other`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub category: Option<SafeString>,
+    /// The domains to block, one each: `example.com` or `||example.com^`, both meaning the
+    /// name and everything under it. Nothing else is accepted.
+    pub rules: Vec<SafeString>,
+    /// For a built-in's ID: block only these domains, not the built-in's.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub replace: bool,
+}
+
 /// REQ: FLT-010 (T7.10, `spec/05` §3) — a weekly schedule: during its windows, the groups
 /// that name it block everything, or get extra lists or blocked services.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -1385,8 +1412,8 @@ pub struct ScheduleConfig {
     /// `enable_lists`: these lists apply during the windows, and not outside them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub lists: Vec<SafeString>,
-    /// `block_services`: these services (`telltale services list`) are blocked during the
-    /// windows.
+    /// `block_services`: these services (`telltale services list`, or a `[[service]]`) are
+    /// blocked during the windows.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub services: Vec<SafeString>,
     /// IANA time zone, e.g. `Europe/Berlin`. Default: the system's (`TZ`, `/etc/localtime`),

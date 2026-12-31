@@ -188,6 +188,11 @@ const TABLE: &[(&str, Class)] = &[
     ("schedule[].window[].days[]", Plain),
     ("schedule[].window[].end", Plain),
     ("schedule[].window[].start", Plain),
+    // REQ: FLT-019 — what a user called a service and put in it is free text.
+    ("service[].category", Plain),
+    ("service[].id", Plain),
+    ("service[].name", Free),
+    ("service[].rules[]", Free),
     ("simulate.default_window", Plain),
     ("telemetry.anomaly.ignore_domains[]", Free),
     ("telemetry.dnstap.address", Scan),

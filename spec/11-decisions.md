@@ -7548,6 +7548,38 @@ REQ: FLT-005, FLT-006, API-010, API-014, API-018.
 
 REQ: DNS-011, NFR-004.
 
+## ADR-331 — Blocked services of your own: `[[service]]`, added to a built-in unless told to replace it (Proposed)
+
+**Status:** Proposed.
+
+**Context:** FLT-012, FLT-019, GitHub issue #255. The 27 blocked services are compiled into the binary: a user can't add one, or add a domain to one.
+
+**Decision:**
+1. **`[[service]] { id, name?, category?, rules, replace = false }`** in the configuration, the API (`PUT`/`DELETE /api/v1/services/{id}`), MCP (`list_services`, `plan_set_service`, `plan_remove_service`), the settings file (kind `service`, before schedules and groups) and a card on the Groups page. The same managed entries as the other kinds (ADR-069), keyed by `id`; `name` is the display name.
+2. **A built-in's ID adds to it.** It replaces the built-in only with `replace = true`. If a later release adds a built-in with a user's ID, the two are combined.
+3. **A rule is a domain or `||domain^`:** ASCII, at least two labels, not an IPv4 address. No `@@`, `$` modifier, regex, wildcard or hosts line: a definition can only add blocks of the names it spells out. A rule that validation takes compiles to exactly one block rule (tested against the list parser).
+4. **Limits:** 256 definitions, 1,000 rules each, 10,000 and 512 KiB of rule text in all (an export stays within the 2 MiB an import reads); enabled lists and services in use at most 1,024.
+5. **Unknown IDs stay errors**, and a service of the user's own that a group or schedule names can't be removed; the refusal names them.
+6. **Every `svc-` list is a service's**, whether the configuration still defines it or not, so a removed service's compiled list never reaches a group that uses every list.
+7. **Previews** say which groups and schedules use the service and what starts and stops being blocked, against what is blocked now.
+8. **Cluster:** definitions are shared, with no `node_only`; the key is not sent while there are none, and a replica drops its own when the primary sends none. No sync schema bump: a write warns when a member is on an earlier version (ADR-264).
+9. **Agents** use the scope `config:write:lists`. It can therefore narrow what a built-in blocks for a group (`replace`), as it can already override a list.
+10. **The core web UI budget rises from 440 to 448 KiB** (the owner), for the editor.
+11. **`service` is a 40th kind** of the settings comparison and its gauge (ADR-311): at most 200 series.
+
+**Alternatives:**
+- **A definition replaces a built-in by default:** not taken; a short definition would silently unblock the rest of the service.
+- **Any AdBlock rule in a service:** not taken; `$badfilter`, `@@` and `$dnsrewrite` reach beyond the service. A `[[list]]` covers them.
+- **A catalog from a URL:** later, if asked.
+
+**Consequences:**
+- **Upgrade every node before the first definition.** A member on an earlier version refuses the shared configuration and keeps serving its last one.
+- **Going back can unblock.** An earlier version refuses `[[service]]` in a file; it does not read stored definitions, so domains added to built-ins stop being blocked with no error; a stored group or schedule naming a user's ID, or a replica's applied version with `service`, leaves that node on its files alone. Remove references and definitions first, and wait until every node shows the new version.
+- Removing a `[[service]]` from a file while a UI-made group names it sets every stored setting aside (ADR-280; health reason `stored_settings_not_applied`).
+- The query path is unchanged.
+
+REQ: FLT-012, FLT-019, AGT-002, AGT-007, AGT-009, API-002, API-014, CLU-003, NFR-001.
+
 ## ADR-332 — `self-update` uses the proxy of the node's file, and a sign-in provider can opt in to the running one; it amends ADR-182, ADR-240 and ADR-317 (Proposed)
 
 **Context:** OPS-004, OPS-014, API-004, AGT-008; GitHub issue #250. ADR-240 gave the update check and list downloads a proxy and left `telltale self-update`, the root update service (ADR-182) and OIDC on direct connections. On a host whose only way out is a proxy, a native node reported an update it could not install, and a provider outside the network could not be used. The two have different trust: the update service is root, and the node's user must not be able to steer it; a sign-in provider is often on the local network, where a proxy set for the internet would break it.

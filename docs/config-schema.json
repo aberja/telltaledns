@@ -390,6 +390,13 @@
         "$ref": "#/$defs/ScheduleConfig"
       }
     },
+    "service": {
+      "description": "REQ: FLT-019 (ADR-331) — your own blocked services, and domains added to built-in ones.\nNot written while empty: a member of an earlier version refuses a key it doesn't know.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/ServiceConfig"
+      }
+    },
     "simulate": {
       "description": "REQ: OBS-024 (T13.1) — change simulation over the query log.",
       "$ref": "#/$defs/SimulateConfig",
@@ -3657,7 +3664,7 @@
           "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*$"
         },
         "services": {
-          "description": "`block_services`: these services (`telltale services list`) are blocked during the\nwindows.",
+          "description": "`block_services`: these services (`telltale services list`, or a `[[service]]`) are\nblocked during the windows.",
           "type": "array",
           "items": {
             "type": "string",
@@ -3715,6 +3722,50 @@
         "days",
         "start",
         "end"
+      ]
+    },
+    "ServiceConfig": {
+      "description": "REQ: FLT-019 (ADR-331) — a `[[service]]`: a blocked service of your own, which a group\n(`blocked_services`) or a schedule names by its ID like a built-in one. With a built-in's ID,\nits domains are added to the built-in's, or take their place with `replace = true`.",
+      "type": "object",
+      "properties": {
+        "category": {
+          "description": "Lowercase letters, digits and `-`. Default: the built-in's category, else `other`.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*$"
+        },
+        "id": {
+          "description": "1 to 32 lowercase letters, digits, `-` and `_`, starting with a letter or digit.",
+          "type": "string",
+          "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*$"
+        },
+        "name": {
+          "description": "The display name, 1 to 64 characters. Default: the built-in's name, else the ID.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*$"
+        },
+        "replace": {
+          "description": "For a built-in's ID: block only these domains, not the built-in's.",
+          "type": "boolean"
+        },
+        "rules": {
+          "description": "The domains to block, one each: `example.com` or `||example.com^`, both meaning the\nname and everything under it. Nothing else is accepted.",
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*$"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "rules"
       ]
     },
     "ShipConfig": {

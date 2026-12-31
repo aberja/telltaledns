@@ -654,8 +654,15 @@ enum QlogCommand {
 
 #[derive(Debug, Subcommand)]
 enum ServicesCommand {
-    /// List every service with its category and the domains it blocks.
-    List,
+    /// List every service with its category and the domains it blocks: the built-ins and the
+    /// config files' `[[service]]` definitions. Those made in the web UI or through the API are
+    /// read from a running node (`GET /api/v1/services`).
+    // REQ: FLT-019
+    List {
+        /// Config files (same defaults as `telltale run`).
+        #[arg(short, long = "config")]
+        config: Vec<PathBuf>,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -738,8 +745,8 @@ fn main() -> ExitCode {
         Command::Config { command } => run_config(command),
         Command::Presets { command } => run_presets(command),
         Command::Services {
-            command: ServicesCommand::List,
-        } => run_services_list(),
+            command: ServicesCommand::List { config },
+        } => run_services_list(config),
         Command::Lists { command } => run_lists(command),
         Command::Qlog {
             command:
@@ -2002,27 +2009,38 @@ fn run_config(cmd: ConfigCommand) -> io::Result<ExitCode> {
     }
 }
 
-/// `telltale services list`.
-fn run_services_list() -> io::Result<ExitCode> {
+/// `telltale services list`. REQ: FLT-019 — with the definitions of the config files; a default
+/// file that can't be read (another user's) leaves the built-ins, a named one is an error.
+fn run_services_list(config: Vec<PathBuf>) -> io::Result<ExitCode> {
+    let named = !config.is_empty();
+    let files = config_files(config);
+    let cfg = if files.is_empty() {
+        None
+    } else {
+        init_logging();
+        server::load_files(&files)
+    };
+    if cfg.is_none() && named {
+        return Ok(ExitCode::FAILURE);
+    }
+    if cfg.is_none() && !files.is_empty() {
+        eprintln!("the config files couldn't be read: listing the built-in services only");
+    }
     let mut out = io::stdout().lock();
     writeln!(
         out,
         "{:<14} {:<26} {:<10} DOMAINS",
         "ID", "NAME", "CATEGORY"
     )?;
-    for s in telltale_config::services::catalog() {
-        let domains: Vec<&str> = s
-            .rules
-            .iter()
-            .map(|r| r.trim_start_matches("||").trim_end_matches('^'))
-            .collect();
+    let cfg = cfg.unwrap_or_default();
+    for s in telltale_config::services::effective_catalog(&cfg) {
         writeln!(
             out,
             "{:<14} {:<26} {:<10} {}",
             s.id,
             s.name,
             s.category,
-            domains.join(" ")
+            s.domains.join(" ")
         )?;
     }
     Ok(ExitCode::SUCCESS)

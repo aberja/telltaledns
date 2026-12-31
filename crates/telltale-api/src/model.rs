@@ -1141,6 +1141,12 @@ pub struct ServiceInfo {
     pub category: String,
     /// The domains it blocks (with everything under them).
     pub domains: Vec<String>,
+    /// REQ: FLT-019 — `builtin`, `custom` (your own), `extended` (a built-in with your domains
+    /// added) or `replaced` (a built-in's ID with your domains only).
+    pub source: String,
+    /// The built-in's own domains, when a definition of yours extends or replaces them.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub builtin_domains: Option<Vec<String>>,
 }
 
 /// REQ: UPS-004 (ADR-281) — the upstreams the web UI suggests: the installer's sets and the

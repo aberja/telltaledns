@@ -448,6 +448,19 @@ pub fn tools() -> Vec<Tool> {
             },
             calls: |_| Ok(vec![("lists".into(), "/api/v1/lists".into())]),
         },
+        // REQ: FLT-019, AGT-007 (ADR-331)
+        Tool {
+            name: "list_services",
+            description: "Read-only. The services a group or schedule can block with one name (blocked_services): the built-in catalog and your own [[service]] definitions. Each row has `id`, `name`, `category`, `domainCount` and `source`: builtin, custom (your own), extended (a built-in with your domains added) or replaced (a built-in's ID that blocks your domains only, so catalog updates don't reach it). Rows come by `id`, `total` of them; when an answer has `nextCursor`, call again with it as `cursor`. With `id`: that service alone with its domains (each is blocked with everything under it), where `limit` and `cursor` page the domains. plan_set_service makes or changes a definition; get_config section groups shows which groups block a service.",
+            input_schema: || {
+                json!({"type": "object", "properties": {
+                "id": {"type": "string", "description": "One service, with its domains."},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 200, "description": "Most services (with id: most domains) in one answer (default 200)."},
+                "cursor": {"type": "string", "description": "From the previous answer's nextCursor, with the same id."}
+            }, "additionalProperties": false})
+            },
+            calls: |_| Ok(vec![("services".into(), "/api/v1/services".into())]),
+        },
         Tool {
             name: "find_anomalies",
             description: "Read-only. Device anomalies with their evidence: rate spikes, heavy volume to one domain, behavior drift, beaconing (regular call-home patterns), NXDOMAIN storms, sweeps of private reverse names (reverse_sweep: a device looking up the names of many addresses on the local network), and machine-generated-looking (DGA) new domains, from every cluster node. Each has an id (for acknowledge_anomalies) and, once someone looked at it, who acknowledged it. A counted reverse_sweep may have stormMute: a mute of nxdomain_storm for that device, probably made for the sweep before it was its own kind, which doesn't cover it. A finding with kindDisabled: true is of a kind an administrator has since switched off on this node; it stays listed, and no new findings of that kind are raised. Alert-only; nothing is blocked automatically.",
@@ -574,7 +587,7 @@ pub fn tools() -> Vec<Tool> {
             description: "Read-only. How do the settings saved through the web UI or API differ from the config files? One row per stored setting that differs, by kind and name: added (the files have no such entry), override (the files have one and the stored one wins; `fields` names the fields that differ, never their values), hidden, stale_hidden or shadowed (the files win, so the stored row is not in effect); rows that are the same are left out unless includeSame (counts says how many there are). Also whether the node applies stored settings at all (`applied: false` means the comparison says nothing about what is in effect), reloadPending (the files changed since the node read them), notCompared and leftOut. At most 200 rows (entriesTruncated says when some were cut; counts is complete). Runs on a standalone node or the cluster's primary (a replica answers 409 naming the primary); one comparison at a time per node (503, try again). Needs config:read and a permission that gives the operator role: config:read with ops:annotate is the least that works. Not for an API token restricted to a group.",
             input_schema: || {
                 json!({"type": "object", "properties": {
-                "kinds": {"type": "string", "description": "Only these kinds of setting, comma separated (client, record, forward, rule, upstream, upstream_group, list, group, schedule, ...); default all. A kind that can't be compared is a 400 that names the valid ones."},
+                "kinds": {"type": "string", "description": "Only these kinds of setting, comma separated (client, record, forward, rule, upstream, upstream_group, list, service, group, schedule, ...); default all. A kind that can't be compared is a 400 that names the valid ones."},
                 "includeSame": {"type": "boolean", "description": "Also list the rows that are the same as the files, after the differences (default false: counts has their number)."}
             }, "additionalProperties": false})
             },
@@ -1198,7 +1211,7 @@ fn remove_schema(arg: &str, described: &str) -> Value {
 }
 
 /// REQ: API-016 (ADR-271) — what a removal does, by where the entry comes from: one text for the
-/// four tools whose entries can be in a config file.
+/// five tools whose entries can be in a config file.
 macro_rules! by_source {
     () => {
         "By source (get_config entries): added is deleted, override goes back to the file's entry, file is hidden (the file is not edited), hidden is brought back, so the same removal again undoes it. preview.after non-null: the entry stays."
@@ -1545,7 +1558,7 @@ pub fn write_tools() -> Vec<WriteTool> {
                     "end": {"type": "string", "description": "HH:MM; at or before start runs past midnight."}
                 }, "required": ["days", "start", "end"], "additionalProperties": false}, "description": "When it's on."},
                 "lists": {"type": "array", "items": {"type": "string"}, "description": "enable_lists: the lists."},
-                "services": {"type": "array", "items": {"type": "string"}, "description": "block_services: service IDs (GET /services)."},
+                "services": {"type": "array", "items": {"type": "string"}, "description": "block_services: service IDs (list_services)."},
                 "tz": {"type": "string", "description": "IANA time zone, e.g. America/New_York (default: the node's)."},
                 "reason": reason_schema()
             }, "required": ["name", "action", "windows", "reason"], "additionalProperties": false})
@@ -1585,6 +1598,54 @@ pub fn write_tools() -> Vec<WriteTool> {
                     merge: Some(("schedule", name)),
                 })
             },
+        },
+        // REQ: FLT-019, AGT-007 (ADR-331) — blocked service definitions, as plans.
+        WriteTool {
+            name: "plan_set_service",
+            description: "Plans a change (nothing changes until apply_plan). Makes or changes a blocked service: a named set of domains that groups and schedules block with its ID. A new ID is a service of your own; a built-in's ID (`tiktok`) adds these domains to it, or with `replace: true` blocks these only (narrowing what the built-in blocks, and missing its later updates). Each rule is a domain or `||domain^`, blocked with everything under it. `rules`, when given, is the whole list of your definition, not an addition to it (list_services shows the current domains); fields left out keep their current values. Block it with plan_update_group (blockedServices) or plan_set_schedule. Set the first one only once every node runs a version that has it: an older node refuses it (the plan's warnings name such nodes). Needs config:write:lists (and config:read to read the current definition).",
+            input_schema: || {
+                json!({"type": "object", "properties": {
+                "id": {"type": "string", "description": "1-32 lowercase letters, digits, `-` or `_`."},
+                "name": {"type": "string", "description": "What it is called (up to 64 characters)."},
+                "category": {"type": "string", "description": "social, video, gaming, ... (default other)."},
+                "rules": {"type": "array", "items": {"type": "string"}, "description": "Domains: example.com or ||example.com^. The whole list."},
+                "replace": {"type": "boolean", "description": "For a built-in's ID: block these domains only."},
+                "reason": reason_schema()
+            }, "required": ["id", "reason"], "additionalProperties": false})
+            },
+            effect: Effect::Plan,
+            destructive: true,
+            write: |a| {
+                let id = need(a, "id")?;
+                let body = pick(
+                    a,
+                    &[
+                        ("name", "name"),
+                        ("category", "category"),
+                        ("rules", "rules"),
+                        ("replace", "replace"),
+                    ],
+                );
+                Ok(Write {
+                    method: "PUT",
+                    path: format!("/api/v1/services/{}", enc(&id)),
+                    summary: format!("Set the blocked service {id}"),
+                    body: Some(Value::Object(body)),
+                    merge: Some(("service", id)),
+                })
+            },
+        },
+        WriteTool {
+            name: "plan_remove_service",
+            description: concat!(
+                "Plans a change (nothing changes until apply_plan). Removes a service definition; a service of your own that a group or schedule still names is refused, and a built-in's ID then blocks what the catalog says again. ",
+                by_source!(),
+                " Needs config:write:lists."
+            ),
+            input_schema: || remove_schema("id", "The service's ID (list_services)."),
+            effect: Effect::Plan,
+            destructive: true,
+            write: |a| remove(a, "services", "id", "Remove the service definition"),
         },
         // REQ: OBS-038, AGT-007 (ADR-161) — anomaly mutes, as plans.
         WriteTool {
@@ -1825,7 +1886,7 @@ pub fn write_tools() -> Vec<WriteTool> {
         },
         WriteTool {
             name: "plan_update_group",
-            description: "Plans a change (nothing changes until apply_plan). Changes a group (or makes a new one): its networks, which lists apply, how blocked names are answered, its priority, its schedules, whether it gets IPv6 addresses. Fields left out keep their current values. Needs config:write:groups (and config:read to read the current group).",
+            description: "Plans a change (nothing changes until apply_plan). Changes a group (or makes a new one): its networks, which lists apply, how blocked names are answered, its priority, its schedules, the services it blocks, whether it gets IPv6 addresses. Fields left out keep their current values. Needs config:write:groups (and config:read to read the current group).",
             input_schema: || {
                 json!({"type": "object", "properties": {
                 "name": {"type": "string", "description": "The group."},
@@ -1835,6 +1896,7 @@ pub fn write_tools() -> Vec<WriteTool> {
                 "blockMode": {"type": "string", "enum": ["null_ip", "nxdomain", "nodata", "refused", "custom_ip"], "description": "How blocked names are answered."},
                 "priority": {"type": "integer", "description": "Higher wins when a device matches several groups."},
                 "schedules": {"type": "array", "items": {"type": "string"}, "description": "Schedules (by name) the group follows (plan_set_schedule makes them)."},
+                "blockedServices": {"type": "array", "items": {"type": "string"}, "description": "Service IDs the group blocks (list_services), the whole list."},
                 "filterAaaa": {"type": "boolean", "description": "No IPv6 addresses: AAAA questions get no data, so the group's devices use IPv4 (a network with broken IPv6). Not with DNS64."},
                 "reason": reason_schema()
             }, "required": ["name", "reason"], "additionalProperties": false})
@@ -1852,6 +1914,7 @@ pub fn write_tools() -> Vec<WriteTool> {
                         ("blockMode", "block_mode"),
                         ("priority", "priority"),
                         ("schedules", "schedules"),
+                        ("blockedServices", "blocked_services"),
                         ("filterAaaa", "filter_aaaa"),
                     ],
                 );
@@ -2546,6 +2609,103 @@ fn page_lists(read: &mut Value, args: &Value) -> Result<(), String> {
     Ok(())
 }
 
+/// REQ: FLT-019, AGT-009 — what `list_services` answers from the read of `GET /api/v1/services`,
+/// never cut mid-answer: a page of services by ID, each with how many domains it blocks, or, with
+/// `id`, that service with a page of its domains. A read that failed is left as it is; `Err` when
+/// there is no service of that ID.
+fn page_services(read: &mut Value, args: &Value) -> Result<(), String> {
+    let missing = read.get("missingNodes").map_or(2, json_len);
+    let Some(Value::Array(mut rows)) = read.get_mut("items").map(Value::take) else {
+        return Ok(());
+    };
+    rows.sort_by(|a, b| field(a, "id").cmp(field(b, "id")));
+    let cursor = s(args, "cursor");
+    let limit = args
+        .get("limit")
+        .and_then(Value::as_u64)
+        .unwrap_or(MAX_ROWS)
+        .clamp(1, MAX_ROWS);
+    let limit = usize::try_from(limit).unwrap_or(usize::MAX);
+    let id = s(args, "id");
+    read["items"] = json!([]);
+    if id.is_none() {
+        read["total"] = json!(rows.len());
+    }
+    let around = json_len(read) + missing + r#"{"services":,"missingNodes":}"#.len();
+    let room = MAX_BYTES.saturating_sub(around);
+    let count = |row: &mut Value| {
+        let domains = match row.as_object_mut().and_then(|r| r.remove("domains")) {
+            Some(Value::Array(a)) => a,
+            _ => Vec::new(),
+        };
+        if let Some(r) = row.as_object_mut() {
+            r.remove("builtinDomains");
+        }
+        row["domainCount"] = json!(domains.len());
+        domains
+    };
+    let (page, next) = if let Some(id) = id {
+        let Some(at) = rows.iter().position(|r| field(r, "id") == id) else {
+            return Err(format!(
+                "no service `{id}`; call without `id` for the services there are"
+            ));
+        };
+        let mut row = rows.swap_remove(at);
+        let mut domains = count(&mut row);
+        domains.sort_by(|a, b| a.as_str().cmp(&b.as_str()));
+        let domains = domains.into_iter().map(|d| json!({"d": d})).collect();
+        let room = room.saturating_sub(json_len(&row) + r#","domains":[]"#.len());
+        let (domains, next) = take_page(domains, "d", cursor.as_deref(), limit, room);
+        row["domains"] = domains
+            .into_iter()
+            .map(|mut d| d["d"].take())
+            .collect::<Vec<_>>()
+            .into();
+        (vec![row], next)
+    } else {
+        for row in &mut rows {
+            count(row);
+        }
+        take_page(rows, "id", cursor.as_deref(), limit, room)
+    };
+    read["items"] = Value::Array(page);
+    if let Some(next) = next {
+        read["nextCursor"] = Value::String(next);
+    }
+    Ok(())
+}
+
+/// Bytes of a service definition's rules shown on each side of a plan's preview.
+const PREVIEW_RULE_BYTES: usize = 6 * 1024;
+
+/// REQ: FLT-019, AGT-009 — a service plan's preview as the agent gets it: the definitions' rule
+/// lists cut to [`PREVIEW_RULE_BYTES`], with how many there are (`rulesTotal`), so the plan is
+/// never cut mid-answer. What is added and no longer blocked is in `impact` and `warnings`.
+fn compact_service_preview(preview: &mut Value) {
+    for side in ["before", "after"] {
+        let Some(rules) = preview
+            .get_mut(side)
+            .and_then(|d| d.get_mut("rules"))
+            .and_then(Value::as_array_mut)
+        else {
+            continue;
+        };
+        let total = rules.len();
+        let mut used = 0;
+        let keep = rules
+            .iter()
+            .take_while(|r| {
+                used += json_len(r) + 1;
+                used <= PREVIEW_RULE_BYTES
+            })
+            .count();
+        if keep < total {
+            rules.truncate(keep);
+            preview[side]["rulesTotal"] = json!(total);
+        }
+    }
+}
+
 /// REQ: AGT-009, CLU-008 (GitHub issue #259) — the cluster view as an agent reads it: no hour of
 /// host samples (240 a node, which alone filled most of the 32 KiB; `latest` and its warnings
 /// stay), and the event log and the conflicts, which have no useful bound and sort before the
@@ -3213,7 +3373,8 @@ impl Mcp {
             });
         if let Some(Value::Object(def)) = current.and_then(|e| e.get("definition")) {
             for (k, v) in def {
-                if k != "name" && !body.contains_key(k) {
+                // REQ: FLT-019 — a service is keyed by `id`: its `name` is a field like any other.
+                if (k != "name" || kind == "service") && !body.contains_key(k) {
                     body.insert(k.clone(), v.clone());
                 }
             }
@@ -3299,7 +3460,11 @@ impl Mcp {
         } else {
             "Nothing has changed yet. Call apply_plan with the planId to make the change (within 10 minutes), or discard_plan."
         };
-        let mut out = json!({"planId": plan.id, "state": plan.state, "summary": plan.summary, "preview": plan.preview, "expiresInSeconds": crate::plans::TTL_SECS, "next": next});
+        let mut shown = plan.preview;
+        if plan.path.starts_with("/api/v1/services/") {
+            compact_service_preview(&mut shown);
+        }
+        let mut out = json!({"planId": plan.id, "state": plan.state, "summary": plan.summary, "preview": shown, "expiresInSeconds": crate::plans::TTL_SECS, "next": next});
         if let (Some(n), Some(o)) = (note, out.as_object_mut()) {
             o.insert("note".into(), n.into());
         }
@@ -3693,6 +3858,13 @@ impl Mcp {
         if name == "list_effectiveness"
             && let Some(read) = out.get_mut("lists")
             && let Err(e) = page_lists(read, &args)
+        {
+            return json!({"isError": true, "content": [{"type": "text", "text": format!("{name}: {e}")}]});
+        }
+        // REQ: FLT-019, AGT-009
+        if name == "list_services"
+            && let Some(read) = out.get_mut("services")
+            && let Err(e) = page_services(read, &args)
         {
             return json!({"isError": true, "content": [{"type": "text", "text": format!("{name}: {e}")}]});
         }
@@ -4504,8 +4676,8 @@ mod tests {
         );
     }
 
-    /// The five remove tools: (tool, its name argument, the REST segment, the scope).
-    const REMOVE: [(&str, &str, &str, &str); 5] = [
+    /// The six remove tools: (tool, its name argument, the REST segment, the scope).
+    const REMOVE: [(&str, &str, &str, &str); 6] = [
         (
             "plan_remove_upstream",
             "name",
@@ -4520,6 +4692,13 @@ mod tests {
         ),
         ("plan_remove_list", "name", "lists", "config:write:lists"),
         ("plan_remove_group", "name", "groups", "config:write:groups"),
+        // REQ: FLT-019
+        (
+            "plan_remove_service",
+            "id",
+            "services",
+            "config:write:lists",
+        ),
         (
             "plan_remove_forward",
             "domain",
@@ -4596,7 +4775,7 @@ mod tests {
             assert!(d.contains(scope), "{tool}: {d}");
             assert!(d.split_whitespace().count() <= 90, "{tool}: too long: {d}");
             // An upstream that is brought back is not put back into the groups its removal took
-            // it out of: said by that tool alone (the by-source text is in four tools).
+            // it out of: said by that tool alone (the by-source text is in five tools).
             assert_eq!(
                 d.contains("not put back into the groups"),
                 tool == "plan_remove_upstream",
@@ -5191,5 +5370,54 @@ mod session_eviction_tests {
                 "newly created session must be retained"
             );
         }
+    }
+
+    // REQ: FLT-019, AGT-009 — the services come in pages by ID with their domain counts, one
+    // service with its domains in pages, and a plan's preview keeps its rule lists short.
+    #[test]
+    fn flt_019_services_are_paged_and_plan_previews_stay_small() {
+        let many: Vec<String> = (0..3000)
+            .map(|i| format!("a-long-domain-{i:05}.example"))
+            .collect();
+        let read = json!({"items": [
+            {"id": "zed", "name": "Zed", "category": "other", "source": "custom", "domains": many},
+            {"id": "abc", "name": "Abc", "category": "other", "source": "extended",
+             "domains": ["a.example"], "builtinDomains": ["b.example"]},
+        ]});
+        let mut all = read.clone();
+        page_services(&mut all, &json!({})).unwrap();
+        assert_eq!(all["total"], 2);
+        assert_eq!(all["items"][0]["id"], "abc");
+        assert_eq!(all["items"][1]["domainCount"], 3000);
+        assert!(all["items"][1].get("domains").is_none());
+        assert!(all["items"][0].get("builtinDomains").is_none());
+
+        let (mut cursor, mut seen) = (None::<String>, Vec::new());
+        loop {
+            let mut one = read.clone();
+            let mut args = json!({"id": "zed"});
+            if let Some(c) = &cursor {
+                args["cursor"] = json!(c);
+            }
+            page_services(&mut one, &args).unwrap();
+            assert!(json_len(&one) < MAX_BYTES);
+            let row = &one["items"][0];
+            assert_eq!(row["domainCount"], 3000);
+            seen.extend(row["domains"].as_array().unwrap().iter().cloned());
+            match one["nextCursor"].as_str() {
+                Some(c) => cursor = Some(c.to_owned()),
+                None => break,
+            }
+        }
+        assert_eq!(seen.len(), 3000);
+        assert!(page_services(&mut read.clone(), &json!({"id": "nope"})).is_err());
+
+        let mut preview = json!({"before": null, "after": {"id": "zed", "rules": many}});
+        compact_service_preview(&mut preview);
+        assert_eq!(preview["after"]["rulesTotal"], 3000);
+        let shown = preview["after"]["rules"].as_array().unwrap().len();
+        assert!(shown > 0 && shown < 3000, "{shown}");
+        assert!(json_len(&preview) < MAX_BYTES);
+        assert!(preview["before"].is_null());
     }
 }

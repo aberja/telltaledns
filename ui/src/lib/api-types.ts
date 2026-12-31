@@ -3157,14 +3157,47 @@ export interface paths {
         };
         /**
          * Blockable services.
-         * @description The catalog of services a group can block with one switch (`blocked_services` in a group:
-         *     `tiktok`, `fortnite`, `netflix`, ...), each with the domains it blocks. Compiled into the
-         *     binary; a service blocks its domains and everything under them for that group only.
+         * @description The services a group can block with one switch (`blocked_services` in a group: `tiktok`,
+         *     `fortnite`, `netflix`, ...), each with the domains it blocks: the built-in catalog and your
+         *     own `[[service]]` definitions. A service blocks its domains and everything under them for the
+         *     groups and schedules that name it only.
          */
         get: operations["services"];
         put?: never;
         post?: never;
         delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/services/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Add or change a blocked service (FLT-019).
+         * @description The body has the same fields as `[[service]]` (the ID comes from the path): `{"name":
+         *     "School games", "category": "gaming", "rules": ["example.com", "||example.org^"]}`. Each rule
+         *     is a domain, or `||domain^`: it is blocked with everything under it for the groups and
+         *     schedules that name the service. A built-in's ID (`tiktok`) adds these domains to it, or with
+         *     `"replace": true` blocks these only. `rules` is the whole list, not an addition to what is
+         *     stored. A definition the config files have is overridden until this one is deleted.
+         */
+        put: operations["put_service"];
+        post?: never;
+        /**
+         * Remove a service definition (FLT-019).
+         * @description Removes what the API stored under this ID, which brings back the config files' definition if
+         *     there is one; with none stored, hides the files' definition. A built-in's ID then blocks what
+         *     the catalog says again. A service of your own that a group or schedule still names is refused
+         *     (422 names them).
+         */
+        delete: operations["delete_service"];
         options?: never;
         head?: never;
         patch?: never;
@@ -3217,7 +3250,8 @@ export interface paths {
         /**
          * Export the settings made by hand, as one TOML file.
          * @description The entries made in the web UI or through the API and stored on this node: devices, local
-         *     names, forwarded domains, quick rules, upstreams, upstream groups, lists, groups and schedules,
+         *     names, forwarded domains, quick rules, upstreams, upstream groups, lists, blocked service
+         *     definitions, groups and schedules,
          *     and, only when named in `kinds`, anomaly mutes. The answer is a settings file
          *     (`application/toml`, an attachment named `telltale-settings-<date>.toml`, `Cache-Control:
          *     no-store`): a `[telltale_settings]` header (an integer `format`, `created`, `from`, `kinds`,
@@ -3277,7 +3311,8 @@ export interface paths {
          *     written and has not been put back: the entry is not created) or `left_out` (an expired rule or
          *     mute). To import, repeat the request with `dryRun=false` and `If-Match` set to the preview's
          *     `configVersion`: every `add` entry is stored in ONE change (in the order upstreams, upstream
-         *     groups, lists, schedules, groups, devices, local names, forwarded domains, quick rules, mutes),
+         *     groups, lists, service definitions, schedules, groups, devices, local names, forwarded domains,
+         *     quick rules, mutes),
          *     or none is, and the node reloads once. **An import cannot be undone through the API**: take a
          *     backup first (`telltale backup create`). If the reload fails after the change was stored, the
          *     answer is a `500` that names the entries (they are saved, not applied). A change made since the
@@ -8363,6 +8398,8 @@ export interface components {
         /** @description A list wrapper used by every collection endpoint. */
         Items_ServiceInfo: {
             items: {
+                /** @description The built-in's own domains, when a definition of yours extends or replaces them. */
+                builtinDomains?: string[] | null;
                 /** @description `social`, `video`, `music`, `gaming`, `messaging`, `dating`, `ai`, ... */
                 category: string;
                 /** @description The domains it blocks (with everything under them). */
@@ -8374,6 +8411,11 @@ export interface components {
                 id: string;
                 /** @example TikTok */
                 name: string;
+                /**
+                 * @description REQ: FLT-019 — `builtin`, `custom` (your own), `extended` (a built-in with your domains
+                 *     added) or `replaced` (a built-in's ID with your domains only).
+                 */
+                source: string;
             }[];
             /** @description Cluster nodes that couldn't be read, for federated reads (CLU-002). */
             missingNodes?: string[];
@@ -10432,6 +10474,8 @@ export interface components {
         ScopeGroup: "read" | "change" | "wide";
         /** @description REQ: FLT-012 (T7.9) — a blockable service. */
         ServiceInfo: {
+            /** @description The built-in's own domains, when a definition of yours extends or replaces them. */
+            builtinDomains?: string[] | null;
             /** @description `social`, `video`, `music`, `gaming`, `messaging`, `dating`, `ai`, ... */
             category: string;
             /** @description The domains it blocks (with everything under them). */
@@ -10443,6 +10487,11 @@ export interface components {
             id: string;
             /** @example TikTok */
             name: string;
+            /**
+             * @description REQ: FLT-019 — `builtin`, `custom` (your own), `extended` (a built-in with your domains
+             *     added) or `replaced` (a built-in's ID with your domains only).
+             */
+            source: string;
         };
         /** @description REQ: OPS-005, API-014 (ADR-287) — what `GET /api/v1/settings/diff` answers with. */
         SettingsDiff: {
@@ -20114,7 +20163,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Every service, by category. */
+            /** @description Every service: the built-ins by category, then your own by ID. */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -20125,12 +20174,164 @@ export interface operations {
             };
         };
     };
+    put_service: {
+        parameters: {
+            query?: {
+                /** @description Validate and report the change without applying it. */
+                dryRun?: boolean;
+                /**
+                 * @description REQ: OBS-024 — with `dryRun=true`: replay the query log over this window (`24h`,
+                 *     `7d`; at most 7 days; `true` for `[simulate] default_window`) and report what the
+                 *     change would have done to those queries (`simulation`). `auto`: only when
+                 *     `[simulate] plans_by_default` is on.
+                 */
+                simulate?: string;
+                /**
+                 * @description REQ: OBS-024 — where the simulated window ends: RFC 3339 or relative (`-24h`).
+                 *     Default now.
+                 */
+                simulateUntil?: string;
+            };
+            header?: never;
+            path: {
+                /** @description The service's ID: 1-32 lowercase letters, digits, `-` or `_`. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": Record<string, never>;
+            };
+        };
+        responses: {
+            /** @description Applied (or, with dryRun, what would change). */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConfigChange"];
+                };
+            };
+            /** @description The Idempotency-Key was used for another request, or its first request is still running (`change_in_progress`, with `Retry-After`: retry shortly for its answer). */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The configuration changed since the If-Match version: re-read it and retry. */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description A field is wrong (a rule that isn't a domain, the ID), or the configuration wouldn't be valid. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too many configuration changes are running at once (`Retry-After`: retry shortly). */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    delete_service: {
+        parameters: {
+            query?: {
+                /** @description Validate and report the change without applying it. */
+                dryRun?: boolean;
+                /**
+                 * @description REQ: OBS-024 — with `dryRun=true`: replay the query log over this window (`24h`,
+                 *     `7d`; at most 7 days; `true` for `[simulate] default_window`) and report what the
+                 *     change would have done to those queries (`simulation`). `auto`: only when
+                 *     `[simulate] plans_by_default` is on.
+                 */
+                simulate?: string;
+                /**
+                 * @description REQ: OBS-024 — where the simulated window ends: RFC 3339 or relative (`-24h`).
+                 *     Default now.
+                 */
+                simulateUntil?: string;
+            };
+            header?: never;
+            path: {
+                /** @description The service's ID. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The result. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConfigChange"];
+                };
+            };
+            /** @description No definition by that ID. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The Idempotency-Key was used for another request, or its first request is still running (`change_in_progress`, with `Retry-After`: retry shortly for its answer). */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description A group or schedule still names it. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too many configuration changes are running at once (`Retry-After`: retry shortly). */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     settings_diff: {
         parameters: {
             query?: {
                 /**
                  * @description The kinds to compare, comma separated (`client`, `record`, `forward`, `rule`, `upstream`,
-                 *     `upstream_group`, `list`, `group`, `schedule`, `anomaly_mute`, `alert_destination`,
+                 *     `upstream_group`, `list`, `service`, `group`, `schedule`, `anomaly_mute`, `alert_destination`,
                  *     `alert_rule`, `router`, `zone`, `kubernetes_map`, and the one-section kinds such as
                  *     `ratelimit`, `dnssec` or `filter_settings`). Default: all of them.
                  */
@@ -20193,8 +20394,8 @@ export interface operations {
         parameters: {
             query?: {
                 /**
-                 * @description The kinds to include, comma separated: `upstream`, `upstream_group`, `list`, `schedule`,
-                 *     `group`, `client`, `record`, `forward`, `rule`, `anomaly_mute`. Default: all but
+                 * @description The kinds to include, comma separated: `upstream`, `upstream_group`, `list`, `service`,
+                 *     `schedule`, `group`, `client`, `record`, `forward`, `rule`, `anomaly_mute`. Default: all but
                  *     `anomaly_mute` (mutes are about particular devices and travel only when named).
                  */
                 kinds?: string;
@@ -20270,7 +20471,7 @@ export interface operations {
                 dryRun?: boolean;
                 /**
                  * @description The kinds to read from the file, comma separated: `upstream`, `upstream_group`, `list`,
-                 *     `schedule`, `group`, `client`, `record`, `forward`, `rule`, `anomaly_mute`. Default: all but
+                 *     `service`, `schedule`, `group`, `client`, `record`, `forward`, `rule`, `anomaly_mute`. Default: all but
                  *     `anomaly_mute` (mutes are about particular devices and are imported only when named).
                  */
                 kinds?: string;

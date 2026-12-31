@@ -5162,6 +5162,16 @@ impl Backend for ApiBackend {
         if want("group") {
             rows("group", &cfg.group, &file.group, &e.groups, &mut out);
         }
+        // REQ: FLT-019 — by ID; a definition of a built-in's ID is listed as any other.
+        if want("service") {
+            rows(
+                "service",
+                &cfg.service,
+                &file.service,
+                &e.services,
+                &mut out,
+            );
+        }
         // REQ: OBS-010 (T9.6)
         if want("alert_destination") {
             rows(
@@ -5480,19 +5490,21 @@ impl Backend for ApiBackend {
         Box::pin(async move { Ok(fut.await) })
     }
 
-    // REQ: FLT-012 (T7.9) — the blockable services catalog.
+    // REQ: FLT-012 (T7.9), FLT-019 — the blockable services: the built-ins and the user's own.
     fn services(&self) -> Vec<telltale_api::model::ServiceInfo> {
-        telltale_config::services::catalog()
-            .iter()
+        use telltale_config::services::{Source, builtin_domains, effective_catalog, find};
+        let cfg = self.src.config.load();
+        effective_catalog(&cfg)
+            .into_iter()
             .map(|s| telltale_api::model::ServiceInfo {
-                id: s.id.clone(),
-                name: s.name.clone(),
-                category: s.category.clone(),
-                domains: s
-                    .rules
-                    .iter()
-                    .map(|r| r.trim_start_matches("||").trim_end_matches('^').to_owned())
-                    .collect(),
+                builtin_domains: find(&s.id)
+                    .filter(|_| s.source != Source::Builtin)
+                    .map(|b| builtin_domains(b).collect()),
+                id: s.id,
+                name: s.name,
+                category: s.category,
+                domains: s.domains,
+                source: s.source.as_str().to_owned(),
             })
             .collect()
     }
@@ -7004,6 +7016,7 @@ fn kind_name(k: ManagedKind) -> &'static str {
         ManagedKind::TelemetrySink => crate::managed::TELEMETRY_SINK,
         ManagedKind::AlertRule => crate::managed::ALERT_RULE,
         ManagedKind::Schedule => crate::managed::SCHEDULE,
+        ManagedKind::Service => crate::managed::SERVICE,
         ManagedKind::AnomalyMute => crate::managed::ANOMALY_MUTE,
         ManagedKind::RateLimit => crate::managed::RATELIMIT,
         ManagedKind::Exclusions => crate::managed::EXCLUSIONS,
@@ -7643,7 +7656,8 @@ fn managed_impact(src: &Sources, kind: ManagedKind, name: &str, setting: bool) -
         ),
         // `rule_impact` says it better; for reverse DNS, `plan_singleton`, which knows the networks
         // (REQ: API-015, `reverse_dns_impact`).
-        (ManagedKind::Rule | ManagedKind::ReverseDns, _) => String::new(),
+        // REQ: FLT-019 — and `service_impact` for a service.
+        (ManagedKind::Rule | ManagedKind::ReverseDns | ManagedKind::Service, _) => String::new(),
         (ManagedKind::Upstream | ManagedKind::UpstreamGroup, _) => {
             "Applies on the next query; answers already cached stay until they expire.".into()
         }
@@ -7958,6 +7972,7 @@ fn plan_managed_with(
             | ManagedKind::AlertDestination
             | ManagedKind::AlertRule
             | ManagedKind::Schedule
+            | ManagedKind::Service
             | ManagedKind::AnomalyMute
             | ManagedKind::KubernetesMap
             | ManagedKind::Router
@@ -9022,6 +9037,170 @@ fn kubernetes_map_step(
     Ok((before, body))
 }
 
+/// REQ: FLT-019 (ADR-331) — a `[[service]]` by its ID. Unlike [`override_step`], the key is `id`:
+/// `name` is what the service is called, and is the caller's.
+fn service_step(
+    id: &str,
+    body: Option<&serde_json::Value>,
+    file: &telltale_config::Config,
+    before_cfg: &telltale_config::Config,
+    entries: &mut crate::managed::Entries,
+) -> Result<(Option<serde_json::Value>, Option<String>), Problem> {
+    use crate::managed::Ovr;
+    if !telltale_config::services::valid_id(id) {
+        return Err(Problem::new(
+            Code::InvalidConfig,
+            "a service's ID is 1-32 lowercase letters, digits, `-` or `_`, starting with a letter or digit",
+        ));
+    }
+    let before = telltale_config::services::definition(before_cfg, id)
+        .map(|s| serde_json::to_value(s).unwrap_or_default());
+    let stored = &mut entries.services;
+    let had = stored.iter().any(|(n, _)| n == id);
+    stored.retain(|(n, _)| n != id);
+    let body = match body {
+        Some(v) => {
+            let mut v = v.clone();
+            let Some(o) = v.as_object_mut() else {
+                return Err(Problem::invalid("the body must be an object"));
+            };
+            if o.get("id").is_some_and(|x| x.as_str() != Some(id)) {
+                return Err(Problem::invalid(
+                    "`id` is the one in the path, and it can't be changed",
+                ));
+            }
+            o.insert("id".into(), id.into());
+            let t: telltale_config::ServiceConfig = serde_json::from_value(v)
+                .map_err(|e| Problem::new(Code::InvalidConfig, format!("{e}")))?;
+            let s = serde_json::to_string(&t).unwrap_or_default();
+            stored.push((id.to_owned(), Ovr::Set(t)));
+            Some(s)
+        }
+        // DELETE: what the API stored goes (the files' definition is back), else hide the files'.
+        None if had => None,
+        None if file.service.iter().any(|s| s.id.as_str() == id) => {
+            stored.push((id.to_owned(), Ovr::Hidden));
+            Some(crate::managed::HIDDEN.to_owned())
+        }
+        None => {
+            return Err(Problem::not_found(format!(
+                "no definition of a service `{id}` (a built-in service can't be removed)"
+            )));
+        }
+    };
+    Ok((before, body))
+}
+
+/// `group `a`, `b`` and/or `schedule `c``, or nothing.
+fn named_by(groups: &[&str], schedules: &[&str]) -> Option<String> {
+    let part = |noun: &str, names: &[&str]| {
+        (!names.is_empty()).then(|| {
+            let mut shown: Vec<String> = names.iter().take(10).map(|n| format!("`{n}`")).collect();
+            if names.len() > 10 {
+                shown.push(format!("{} more", names.len() - 10));
+            }
+            let s = if names.len() == 1 { "" } else { "s" };
+            format!("{noun}{s} {}", shown.join(", "))
+        })
+    };
+    let parts: Vec<String> = [part("group", groups), part("schedule", schedules)]
+        .into_iter()
+        .flatten()
+        .collect();
+    (!parts.is_empty()).then(|| parts.join(" and "))
+}
+
+/// REQ: FLT-019 — `next` (the configuration after a removal) has no service `id` while a group or
+/// schedule still names it: refused, naming each of them.
+fn service_still_named(id: &str, next: &telltale_config::Config) -> Result<(), Problem> {
+    if telltale_config::services::known(next, id) {
+        return Ok(());
+    }
+    let (groups, schedules) = telltale_config::services::users(next, id);
+    match named_by(&groups, &schedules) {
+        None => Ok(()),
+        Some(who) => Err(Problem::new(
+            Code::InvalidConfig,
+            format!("`{id}` is still named by {who}"),
+        )
+        .hint("Take the service out of them first.")),
+    }
+}
+
+/// Domains named one by one in a change's sentence (AGT-009: a preview stays small).
+const SHOWN_DOMAINS: usize = 20;
+
+/// `a, b, c and 7 more`.
+fn some_domains(domains: &[&String]) -> String {
+    let mut out: Vec<&str> = domains
+        .iter()
+        .take(SHOWN_DOMAINS)
+        .map(|d| d.as_str())
+        .collect();
+    let more;
+    if domains.len() > SHOWN_DOMAINS {
+        more = format!("and {} more", domains.len() - SHOWN_DOMAINS);
+        out.push(&more);
+    }
+    out.join(", ")
+}
+
+/// REQ: FLT-019, AGT-002 — what a change of service `id` does: a sentence (who blocks it, what it
+/// adds), and the warnings about what stops being blocked.
+fn service_impact(
+    id: &str,
+    before: &telltale_config::Config,
+    after: &telltale_config::Config,
+) -> (String, Vec<String>) {
+    use std::collections::HashSet;
+    use telltale_config::services::{Source, effective, users};
+    let (was, is) = (effective(before, id), effective(after, id));
+    let (groups, schedules) = users(after, id);
+    let who = named_by(&groups, &schedules);
+    let set = |s: &Option<telltale_config::services::Effective>| -> HashSet<String> {
+        s.iter().flat_map(|s| s.domains.iter().cloned()).collect()
+    };
+    let (old, new) = (set(&was), set(&is));
+    let added: Vec<&String> = is
+        .iter()
+        .flat_map(|s| &s.domains)
+        .filter(|d| !old.contains(*d))
+        .collect();
+    let removed: Vec<&String> = was
+        .iter()
+        .flat_map(|s| &s.domains)
+        .filter(|d| !new.contains(*d))
+        .collect();
+    let plural = |n: usize| if n == 1 { "domain" } else { "domains" };
+    let mut said = match &who {
+        Some(who) => format!("Blocked for {who}, once the lists are compiled again (seconds)."),
+        None => "No group or schedule names this service, so nothing is blocked by it.".to_owned(),
+    };
+    if !added.is_empty() {
+        said = format!(
+            "{said} Adds {} {}: {}.",
+            added.len(),
+            plural(added.len()),
+            some_domains(&added)
+        );
+    }
+    let mut warnings = Vec::new();
+    if !removed.is_empty() {
+        warnings.push(format!(
+            "{} {} no longer blocked by the service `{id}`: {}.",
+            removed.len(),
+            plural(removed.len()),
+            some_domains(&removed)
+        ));
+    }
+    if is.as_ref().is_some_and(|s| s.source == Source::Replaced) {
+        warnings.push(format!(
+            "`{id}` blocks only the domains given here: later updates of the built-in list don't reach it."
+        ));
+    }
+    (said, warnings)
+}
+
 /// REQ: API-002 (T9.22) — the impact sentence, plus the upstream groups a removal changes.
 fn with_cascade(impact: String, groups: &[String]) -> String {
     if groups.is_empty() {
@@ -9863,6 +10042,9 @@ fn plan_override(
             &mut entries.schedules,
         )?,
         // REQ: T8.2 (ADR-181) — the secrets were swapped for their files' paths already.
+        ManagedKind::Service => {
+            service_step(&name, w.body.as_ref(), &file, before_cfg, &mut entries)?
+        }
         ManagedKind::Router => override_step(
             &name,
             w.body.as_ref(),
@@ -9946,6 +10128,12 @@ fn plan_override(
     }
     // REQ: UPS-011, API-002 (ADR-180) — the node's own files say which plugin upstreams exist.
     left_out_guard(w.kind, &name, &own, &entries)?;
+    // REQ: FLT-019 — a removal that would leave a group or schedule naming nothing is refused by
+    // their names, before the validation names them by their place in the file.
+    if w.kind == ManagedKind::Service && w.body.is_none() {
+        let next = crate::managed::merge_unvalidated(&file, &entries, written_on.inherited).config;
+        service_still_named(&name, &next)?;
+    }
     let merged =
         crate::managed::merge_with(&file, &entries, written_on.inherited).map_err(|errs| {
             // REQ: API-002, T8.2 (ADR-181) — correctness R4: a router written here names no key
@@ -9997,6 +10185,7 @@ fn plan_override(
             .find(|r| r.key() == name)
             .map(|r| serde_json::to_value(r).unwrap_or_default()),
         ManagedKind::Zone => named_json(&merged.zone, &name),
+        ManagedKind::Service => named_json(&merged.service, &name),
         _ => named_json(&merged.group, &name),
     };
     let mut warnings = telltale_config::validate_config(&merged).unwrap_or_default();
@@ -10075,7 +10264,20 @@ fn plan_override(
     }
     // REQ: API-016 (ADR-271) — the sentence follows the result: a DELETE that puts the files' entry
     // back (an override reverted, a hidden entry brought back) is a setting, not a removal.
-    let (recent_queries, impact) = managed_impact(src, w.kind, &name, after.is_some());
+    let (recent_queries, mut impact) = managed_impact(src, w.kind, &name, after.is_some());
+    // REQ: FLT-019, AGT-002 — who blocks it, and what starts and stops being blocked, against what
+    // is blocked now (a file's definition included).
+    if w.kind == ManagedKind::Service {
+        let (said, stops) = service_impact(&name, before_cfg, &merged);
+        impact = said;
+        warnings.extend(stops);
+        // REQ: CLU-010 — a member on an earlier version refuses the shared `service` key.
+        if w.body.is_some()
+            && let Some(n) = crate::site_scope::key_warning(src, "service", true)
+        {
+            warnings.push(n);
+        }
+    }
     let impact = with_cascade(impact, &also_groups);
     let impact = if w.body.is_none() {
         with_remove_effect(
@@ -10978,6 +11180,7 @@ fn keep_in_git(
         ManagedKind::TelemetrySink => "telemetry.sink",
         ManagedKind::AlertRule => "alerts.rule",
         ManagedKind::Schedule => "schedule",
+        ManagedKind::Service => "service",
         ManagedKind::AnomalyMute => "anomaly_mute",
         ManagedKind::RateLimit => "ratelimit",
         ManagedKind::Exclusions => "exclusions",
@@ -11185,6 +11388,17 @@ fn keep_in_git(
                     None => v.clone(),
                 };
                 t.insert(k.clone(), v);
+            }
+            vec![(section, serde_json::Value::Object(t))]
+        }
+        // REQ: FLT-019 — a service is keyed by `id`; its `name` is what it is called.
+        ManagedKind::Service => {
+            let mut t = serde_json::Map::new();
+            t.insert("id".into(), name.into());
+            for (k, v) in body.as_object().into_iter().flatten() {
+                if k != "id" && !v.is_null() {
+                    t.insert(k.clone(), v.clone());
+                }
             }
             vec![(section, serde_json::Value::Object(t))]
         }
