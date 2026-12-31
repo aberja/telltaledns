@@ -168,8 +168,12 @@ impl Lists {
     /// Starts the background fetcher and compiler if this node compiles lists and any are
     /// configured. Compiled snapshots are published to `pipeline`'s filter.
     pub(crate) fn start(cfg: &Config, pipeline: &Arc<Pipeline>) -> Option<Self> {
-        let any_service = cfg.group.iter().any(|g| !g.blocked_services.is_empty());
-        if cfg.node.role == Role::Resolver || (cfg.list.is_empty() && !any_service) {
+        if cfg.node.role == Role::Resolver {
+            return None;
+        }
+        // REQ: FLT-012 — the configured lists and every service a group or schedule names.
+        let expanded = telltale_config::services::expand(cfg);
+        if expanded.list.is_empty() {
             return None;
         }
         let fetcher = match build_fetcher(cfg) {
@@ -179,7 +183,7 @@ impl Lists {
                 return None;
             }
         };
-        let specs = ListSpec::from_config(&telltale_config::services::expand(cfg));
+        let specs = ListSpec::from_config(&expanded);
         info!(
             lists = specs.iter().filter(|s| s.enabled).count(),
             dir = %fetcher.store().dir().display(),
@@ -187,9 +191,7 @@ impl Lists {
         );
         let (specs_tx, specs_rx) = watch::channel(Arc::new(specs));
         let (changed_tx, changed) = watch::channel(0);
-        let (compile_tx, compile_rx) = watch::channel(Arc::new(compile_specs(
-            &telltale_config::services::expand(cfg),
-        )));
+        let (compile_tx, compile_rx) = watch::channel(Arc::new(compile_specs(&expanded)));
         let shared = Arc::new(ListsShared::new(Arc::clone(&fetcher), changed_tx.clone()));
         let settings = CompileSettings::from_config(cfg);
         let tasks = vec![
