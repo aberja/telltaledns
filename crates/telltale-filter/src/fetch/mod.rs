@@ -20,10 +20,10 @@ use tokio::task::JoinSet;
 use tracing::{debug, info, warn};
 
 pub use self::http::{
-    BodyStream, Client, Conditional, HttpError, Resolve, Response, SystemResolver,
+    BodyStream, Client, Conditional, FailedAt, HttpError, Resolve, Response, SystemResolver,
     is_link_local_or_metadata,
 };
-pub use self::proxy::Proxy;
+pub use self::proxy::{Proxy, ProxyFailure};
 pub use self::store::{ListMeta, Store, content_hash, count_lines};
 
 /// Where a list's rules come from.
@@ -722,7 +722,9 @@ impl Fetcher {
                 .await
             {
                 Ok(Ok(resp)) => return Ok(resp),
-                Ok(Err(HttpError { message, retryable })) => {
+                Ok(Err(HttpError {
+                    message, retryable, ..
+                })) => {
                     last = message;
                     if !retryable {
                         break;
