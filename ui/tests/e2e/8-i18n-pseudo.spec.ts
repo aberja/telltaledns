@@ -224,6 +224,15 @@ test('api_012 pseudo locale leaves no literal text: groups and upstreams', async
   await page.locator('form.form button.primary').click();
   await expect(page.getByTestId('entry-preview')).toBeVisible();
   expect(await leftovers(page), 'a group checked').toEqual([]);
+  // REQ: FLT-019 — the built-in services, and a definition of one with the replace warning.
+  await page.keyboard.press('Escape');
+  await page.locator('[data-testid="editor-service"] [data-testid="tab-builtin"]').click();
+  await expect(page.getByTestId('service-row').first()).toBeVisible();
+  expect(await leftovers(page), 'the built-in services').toEqual([]);
+  await page.locator('[data-testid="service-row"][data-service="tiktok"] button').click();
+  await page.locator('form.form input[role="switch"]').check();
+  await expect(page.getByTestId('editor-warning')).toBeVisible();
+  expect(await leftovers(page), 'a definition that replaces a built-in').toEqual([]);
   await clean(page, sent);
 });
 
@@ -1151,7 +1160,7 @@ const FLOW_FOLD = {
 
 test('api_012 pseudo locale leaves no literal text: the traffic map, the rhythm heatmap and the flow, with data', async ({ page }) => {
   const sent = await watch(page);
-  await page.route('**/api/v1/services', (r) => r.fulfill({ json: { items: [{ id: 'streamco', name: 'StreamCo', category: 'streaming', domains: [...Array.from({ length: 12 }, (_, i) => `n${i}.streamco.example`)] }] } }));
+  await page.route('**/api/v1/services', (r) => r.fulfill({ json: { items: [{ id: 'streamco', name: 'StreamCo', category: 'streaming', source: 'builtin', domains: [...Array.from({ length: 12 }, (_, i) => `n${i}.streamco.example`)] }] } }));
   await page.route('**/api/v1/stats/top?**', (r) => r.fulfill({ json: { items: TRAFFIC_TOP(new URL(r.request().url()).searchParams.get('kind') ?? 'domains') } }));
   await page.route('**/api/v1/stats/heatmap?**', (r) => r.fulfill({ json: HEATMAP(new URL(r.request().url())) }));
   await page.route('**/api/v1/stats/flow?**', (r) => {
@@ -1451,7 +1460,7 @@ test('api_012 pseudo locale leaves no literal text: groups, every line of a card
     const blocked = u.searchParams.get('kind') === 'blocked';
     return r.fulfill({ json: ITEMS(blocked ? (u.searchParams.get('group') === 'kids' ? [topItem('track.example.net', 330)] : []) : [topItem('cdn.example.net', 700), topItem('www.example.org', 120)]) });
   });
-  await page.route('**/api/v1/services', (r) => r.fulfill({ json: ITEMS([{ id: 'streamco', name: 'StreamCo', category: 'streaming', domains: ['streamco.example'] }]) }));
+  await page.route('**/api/v1/services', (r) => r.fulfill({ json: ITEMS([{ id: 'streamco', name: 'StreamCo', category: 'streaming', source: 'builtin', domains: ['streamco.example'] }]) }));
   await page.route('**/api/v1/kubernetes/status', (r) => r.fulfill({ json: { addressesDropped: 0, enabled: true, lastError: null, lastSyncSecondsAgo: 3, namespacesWatched: [], pods: 10, role: 'primary', source: 'in-cluster', watching: true, workloads: WL_MANY.length } }));
   await page.route('**/api/v1/kubernetes/workloads**', (r) => r.fulfill({ json: { items: WL_MANY, nextCursor: null, total: WL_MANY.length } }));
   await signIn(page);

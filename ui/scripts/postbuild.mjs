@@ -1,5 +1,5 @@
 // Precompresses dist/ for the embedded server and enforces the bundle budgets (`spec/07` §3, API-005,
-// API-012, ADR-283, ADR-309, ADR-320, ADR-326): the UI with English (everything outside `assets/locales/`) ≤ 440 KiB gzipped, each
+// API-012, ADR-283, ADR-309, ADR-320, ADR-326, ADR-331): the UI with English (everything outside `assets/locales/`) ≤ 448 KiB gzipped, each
 // language file there ≤ 96 KiB (ADR-333) and all of them together ≤ 400 KiB. A text file is replaced by its
 // `x.gz` (when that is smaller): the binary embeds what dist/ holds, so a raw copy beside its `.gz`
 // cost about the file's gzip size again in the image (NFR-001, ADR-168). The server sends the `.gz`
@@ -28,7 +28,7 @@ const EMITTED = process.argv[4] ?? new URL('../src/lib/i18n/emitted.gen.json', i
 const HELP = process.argv[5] ?? new URL('../../docs/help/', import.meta.url).pathname;
 // A shorter translated help value (a term kept as it is, one word) may well stand in the English UI too.
 const HELP_PROBE_MIN = 40;
-const CORE = 440 * 1024;
+const CORE = 448 * 1024;
 const LOCALE = 96 * 1024;
 const LOCALES_TOTAL = 400 * 1024;
 const TEMPLATE = 64 * 1024;

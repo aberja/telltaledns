@@ -106,8 +106,12 @@
     nameHelp,
     layout = 'card',
     quiet = false,
+    keyField = 'name',
+    addOnly = false,
+    configuredLabel,
+    warn,
   }: {
-    kind: 'upstream' | 'upstream_group' | 'list' | 'group' | 'alert_destination' | 'alert_rule' | 'alerts_settings' | 'schedule' | 'ratelimit' | 'exclusions' | 'simulate' | 'reverse_dns' | 'rollout' | 'router' | 'listen_interfaces' | 'outbound_proxy' | 'kubernetes_map' | 'dnssec' | 'special' | 'slo' | 'upstream_check' | 'local' | 'identify' | 'zone' | 'access' | 'agents' | 'updates' | 'probe' | 'drill' | 'clients_settings' | 'filter_settings' | 'kubernetes_settings' | 'anomaly_settings' | 'telemetry_sink';
+    kind: 'upstream' | 'upstream_group' | 'list' | 'group' | 'alert_destination' | 'alert_rule' | 'alerts_settings' | 'schedule' | 'ratelimit' | 'exclusions' | 'simulate' | 'reverse_dns' | 'rollout' | 'router' | 'listen_interfaces' | 'outbound_proxy' | 'kubernetes_map' | 'dnssec' | 'special' | 'slo' | 'upstream_check' | 'local' | 'identify' | 'zone' | 'access' | 'agents' | 'updates' | 'probe' | 'drill' | 'clients_settings' | 'filter_settings' | 'kubernetes_settings' | 'anomaly_settings' | 'telemetry_sink' | 'service';
     path: EntryPath;
     title: string;
     noun: string;
@@ -159,6 +163,14 @@
     layout?: 'card' | 'row';
     /** No Git notice in the body (REQ: OPS-005): the page draws one for several editors. The drawer's own warning stays. */
     quiet?: boolean;
+    /** The definition's field that holds the entry's identifier (FLT-019: a service's `id`; its `name` is a field). */
+    keyField?: 'name' | 'id';
+    /** Add refuses an identifier that already has a definition here, which saving would replace whole (FLT-019). */
+    addOnly?: boolean;
+    /** The first tab's name, with `extraTab`. */
+    configuredLabel?: string;
+    /** A warning about the draft, announced when it appears (FLT-019: a list that replaces a built-in's). */
+    warn?: (values: Record<string, unknown>, name: string) => string | null;
   } = $props();
   let formOut = $state<{ ok: boolean; text: string } | null>(null);
   async function runFormAction() {
@@ -328,11 +340,21 @@
     resetTexts();
   }
 
+  /** Edits the definition of `name`, or starts one when there is none (FLT-019: "Add domains"). */
+  export function openNamed(name: string) {
+    const e = entries.find((x) => x.name === name && x.source !== 'hidden');
+    if (e) open(e);
+    else openDraft(name, {});
+  }
+
+  const taken = () =>
+    addOnly && editing!.isNew && entries.some((e) => e.name === editing!.name.trim() && e.source !== 'hidden');
+
   // The body: the fields shown, with empty ones left out (the defaults apply); other fields of
   // an existing entry are kept as they were. Supports dotted nested keys (e.g. `recursive.ipv6`).
   function body(): Record<string, unknown> {
     const v = { ...editing!.values };
-    delete v.name;
+    delete v[keyField];
     for (const k of omit) delete v[k];
     for (const f of fields) {
       if (f.fromText && (!f.showIf || f.showIf(v))) v[f.key] = f.fromText(texts[f.key] ?? '');
@@ -368,8 +390,12 @@
   async function check(e: SubmitEvent) {
     e.preventDefault();
     if (!editing) return;
-    busy = true;
     formError = null;
+    if (taken()) {
+      formError = new Error(t('{id} has a definition already: edit it instead.', { id: editing.name.trim() }));
+      return;
+    }
+    busy = true;
     try {
       preview = await api.putEntry(path, editing.name.trim(), body(), true);
     } catch (err) {
@@ -412,7 +438,7 @@
     }
   }
   // REQ: OBS-024 — kinds whose changes move decisions can be replayed over the query log.
-  const replayable = $derived(['upstream', 'upstream_group', 'list', 'group', 'schedule'].includes(kind));
+  const replayable = $derived(['upstream', 'upstream_group', 'list', 'group', 'schedule', 'service'].includes(kind));
   async function simulateDraft(): Promise<S['Simulation'] | null | undefined> {
     if (!editing) return null;
     return (await api.putEntry(path, editing.name.trim(), body(), true, 'true')).simulation;
@@ -468,7 +494,7 @@
   </div>
   {#if extraTab}
     <div class="seg tabs" role="tablist" aria-label={title} bind:this={tablist}>
-      {#each [{ id: 'configured', label: t('Configured'), count: entries.length }, extraTab] as tab (tab.id)}
+      {#each [{ id: 'configured', label: configuredLabel ?? t('Configured'), count: entries.length }, extraTab] as tab (tab.id)}
         <button
           type="button"
           role="tab"
@@ -646,6 +672,10 @@
           </label>
         {/each}
         {#if note}<p class="small" data-testid="editor-note">{note(editing.values)}</p>{/if}
+        {#if warn}
+          {@const said = warn(editing.values, editing.name.trim())}
+          {#if said}<p class="notice warn small" role="alert" data-testid="editor-warning">{said}</p>{/if}
+        {/if}
         <ErrorNote error={formError} />
         {#if preview}
           <div class="preview" data-testid="entry-preview">
