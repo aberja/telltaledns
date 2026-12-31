@@ -7525,7 +7525,7 @@ REQ: FLT-015, FLT-013, DNS-016.
 
 REQ: FLT-005, FLT-006, API-010, API-014, API-018.
 
-## ADR-330 — A delegation that shows no SOA of its own is unsigned when the parent's signed record at the name says so (Proposed)
+## ADR-330 — A delegation that shows no SOA of its own is unsigned when the parent's signed record at the name says so (Accepted)
 
 **Context:** DNS-011; GitHub issue #265. A signed parent delegates a name without a DS to servers that serve no zone of that name: they answer every question with a CNAME (the SOA question included), or with NODATA or NXDOMAIN and the parent's SOA. The validation library finds a zone cut by NS records only, so it expects the parent's signatures on those answers and calls them bogus. The unsigned-zone proof (ADR-098, ADR-184) looked for a DS denial only at names that showed an SOA of their own, so it never saw the parent's proof, and `validate` answered SERVFAIL (EDE 10, or 6). RFC 4035 §5.2 makes the parent's authenticated statement (NS, no DS) enough, whatever the child answers. The SOA question was never evidence, only a filter (ADR-098).
 
