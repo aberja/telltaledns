@@ -2994,8 +2994,8 @@ fn reached_verdict(verdict: Verdict, m: &mut Message, name: &Name, q: &Question)
 /// - NXDOMAIN says that the last name it is about doesn't exist: bogus when the answer section has
 ///   records there. That name is the end of the CNAME chain from `name` ([`chain_end`]); `name`
 ///   itself for a question that doesn't follow one (CNAME, ANY, NSEC, RRSIG). A signature alone is
-///   no record there (but for a question for RRSIG). Without records there, the code is a denial,
-///   left to its proof (a chain loop: left to [`reaches`]);
+///   no record there (but for a question for RRSIG). Without records there, or for a chain loop,
+///   the code is left to [`reaches`];
 /// - any other code is no answer to the question: indeterminate.
 ///
 /// `None`: the code allows the verdict.
@@ -3058,8 +3058,9 @@ fn reaches_question(m: &Message, name: &Name, q: &Question) -> bool {
 /// REQ: DNS-011 (ADR-195) — `m`, an answer for `name` and `rtype` (class IN), holds what was asked,
 /// or is a denial:
 /// - an empty answer section is a denial, judged by its own proof: true;
-/// - a question for CNAME: a CNAME owned by `name`; for DS: a DS or a CNAME owned by `name`; for
-///   ANY: a record owned by `name` other than a signature;
+/// - a question for CNAME: a CNAME owned by `name`; for DS: a DS owned by `name`, or, in a NOERROR
+///   answer, a CNAME owned by `name` (ADR-336); for ANY: a record owned by `name` other than a
+///   signature;
 /// - NSEC or RRSIG, which don't follow a CNAME: a record of that type owned by `name`;
 /// - any other type: the CNAME chain from `name` ([`chain_end`]; `name` itself when it has none)
 ///   ends, without a loop, at a name with a record of the type ([`chain_ends_in`]), or, in a NOERROR
@@ -3078,7 +3079,11 @@ fn reaches(m: &Message, name: &Name, rtype: RecordType) -> bool {
     };
     match rtype {
         CNAME => return at_name(&|t| t == CNAME),
-        DS => return at_name(&|t| matches!(t, DS | CNAME)),
+        DS => {
+            // REQ: DNS-011 (ADR-336) — the CNAME alone is what was asked only in a NOERROR answer.
+            let alias = m.metadata.response_code == ResponseCode::NoError;
+            return at_name(&|t| t == DS || (alias && t == CNAME));
+        }
         ANY => return at_name(&|t| t != RRSIG),
         RecordType::NSEC | RRSIG => return at_name(&|t| t == rtype),
         _ => {}
@@ -4744,6 +4749,25 @@ mod chain_tests {
         secure(owner, data)
     }
 
+    /// A verified signature owned by `owner` of its set of type `covered`; only the type it covers
+    /// is looked at.
+    fn signature(owner: &str, covered: RecordType) -> Record {
+        use hickory_net::proto::dnssec::rdata::{RRSIG as Signature, SigInput};
+        use hickory_net::proto::rr::SerialNumber;
+        let input = SigInput {
+            type_covered: covered,
+            algorithm: Algorithm::ED25519,
+            num_labels: 3,
+            original_ttl: 300,
+            sig_expiration: SerialNumber::new(u32::MAX),
+            sig_inception: SerialNumber::new(0),
+            key_tag: 1,
+            signer_name: n("example.test."),
+        };
+        let data = Signature::from_sig(input, vec![0; 64]);
+        secure(owner, RData::DNSSEC(DNSSECRData::RRSIG(data)))
+    }
+
     /// A verified NSEC owned by `owner` listing `types`.
     fn nsec(owner: &str, types: &[RecordType]) -> Record {
         let data = NSEC::new(n("zz.example.net."), types.iter().copied());
@@ -5152,6 +5176,16 @@ mod chain_tests {
                 fault(vec![alias(www, end)], T_DS),
                 None,
             ),
+            (
+                "only a signature at the chain's end",
+                fault(vec![alias(www, end), signature(end, A)], A),
+                None,
+            ),
+            (
+                "a signature at the name, asked for RRSIG",
+                fault(vec![signature(www, A)], RRSIG),
+                bogus,
+            ),
             ("a DS at the name", fault(vec![ds()], T_DS), bogus),
             (
                 "a question for CNAME",
@@ -5193,6 +5227,12 @@ mod chain_tests {
         for (what, got, want) in got {
             assert_eq!(got, want, "{what}");
         }
+        let empty = code(Vec::new(), ResponseCode::Refused);
+        assert_eq!(
+            code_fault(&empty, &n(www), A),
+            Some(Verdict::Indeterminate),
+            "an error code over an empty answer section"
+        );
         for (rcode, want) in [
             (ResponseCode::NoError, None),
             (ResponseCode::ServFail, Some(Verdict::Indeterminate)),
@@ -5216,6 +5256,30 @@ mod chain_tests {
             coded_verdict(Verdict::Secure, &m, &n(www), &chaos),
             Verdict::Secure
         );
+    }
+
+    /// REQ: DNS-011 (ADR-195, ADR-336) — for a DS question, the CNAME at the name is what was asked
+    /// in a NOERROR answer only; a DS at the name is, whatever the code.
+    #[test]
+    fn dns_011_a_cname_answers_a_ds_question_in_a_noerror_answer_only() {
+        let www = "www.example.test.";
+        let ds = DS::new(1, Algorithm::ED25519, DigestType::SHA256, vec![0; 32]);
+        let ds = secure(www, RData::DNSSEC(DNSSECRData::DS(ds)));
+        for (record, rcode, want) in [
+            (alias(www, "edge.example.net."), ResponseCode::NoError, true),
+            (
+                alias(www, "edge.example.net."),
+                ResponseCode::NXDomain,
+                false,
+            ),
+            (ds.clone(), ResponseCode::NoError, true),
+            (ds, ResponseCode::NXDomain, true),
+        ] {
+            let mut m = Message::response(0, OpCode::Query);
+            m.metadata.response_code = rcode;
+            m.answers = vec![record];
+            assert_eq!(reaches(&m, &n(www), T_DS), want, "{rcode}: {:?}", m.answers);
+        }
     }
 
     /// REQ: DNS-011 (RFC 4035 §3.2.3; ADR-336) — of a section, only secure records stay, and the

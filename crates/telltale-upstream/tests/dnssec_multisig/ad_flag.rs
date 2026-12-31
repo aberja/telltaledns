@@ -263,3 +263,27 @@ async fn dns_011_proven_authority_records_stay_in_a_secure_answer() {
         );
     }
 }
+
+/// REQ: DNS-011 (RFC 6604; ADR-195, ADR-336) — a DS question at a name that is a CNAME: its
+/// NOERROR answer is secure, and the same answer under NXDOMAIN is indeterminate, without AD.
+#[tokio::test]
+async fn dns_011_a_ds_question_at_an_alias_gets_no_ad_under_nxdomain() {
+    let ds = u16::from(RecordType::DS);
+    let mut wrong = Vec::new();
+    for transport in transports() {
+        for (forge, want) in [
+            (Forge::None, (Some(Verdict::Secure), true, 0)),
+            (
+                Forge::Rcode("into.test.", ds, NX),
+                (Some(Verdict::Indeterminate), false, NX),
+            ),
+        ] {
+            let shape = Shape { forge, ..transport };
+            let got = lookup(shape, "into.test", ds).await;
+            if got != want {
+                wrong.push(format!("{shape:?}: got {got:?}, want {want:?}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}

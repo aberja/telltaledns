@@ -7715,8 +7715,8 @@ REQ: CLU-003, CLU-004, CLU-005, FLT-004, OBS-015, API-002.
 **Decision:** on cache misses, in `validate` and `permissive` mode alike:
 1. **The response code has to fit a secure answer's records** (class IN; before ADR-195's rule):
    - NOERROR: as before.
-   - NXDOMAIN says that the last name it is about doesn't exist (RFC 6604). When the answer section has records at that name, the answer is **bogus**. That name is the end of the CNAME chain from the question name, and the question name itself for CNAME, ANY, NSEC and RRSIG, which follow no chain. A signature alone is no record there (except for a question for RRSIG). NXDOMAIN after a CNAME chain whose last name has no records is left as it was: it is a denial, judged by its own proof.
-   - Any other code: **indeterminate**.
+   - NXDOMAIN says that the last name it is about doesn't exist (RFC 6604). When the answer section has records at that name, the answer is **bogus**. That name is the end of the CNAME chain from the question name, and the question name itself for CNAME, ANY, NSEC and RRSIG, which follow no chain. A signature alone is no record there (except for a question for RRSIG). Where that name has no records, the answer is handled as ADR-195 handles it. One part of ADR-195's rule changes: for a DS question, a CNAME at the question name is what was asked only in a NOERROR answer (a DS there is, whatever the code).
+   - Any other code: **indeterminate**, also over an empty answer section, whatever its authority section proves.
    - The last answer of link-by-link validation (ADR-188) gives the served answer its code, and is held to the same rule: one that doesn't fit ends the walk.
 2. **A secure answer's authority section keeps only what the verdict counts as secure:** secure records, and the unused signatures of record sets that are proven (ADR-334). Everything else is left out, before the answer is cached and whatever the client set.
 
@@ -7726,7 +7726,7 @@ REQ: CLU-003, CLU-004, CLU-005, FLT-004, OBS-015, API-002.
 
 **Why leave records out rather than clear AD:** the authority section of an answer with records is extra. Servers and forwarders put records there that nothing signs (a delegation's NS records, say), so clearing AD would take it from good answers for records no client needs. Leaving them out keeps the answer's AD and makes it true of all that is sent with it. What a validating client does need there, the NSEC or NSEC3 records of a wildcard answer and their signatures, is proven and stays.
 
-**Not changed:** the additional section, which AD doesn't speak for (RFC 4035 §3.2.3), is passed on as it came; verdicts other than secure and what is served with them; answers with an empty answer section, whose authority section is what their verdict reads; which records are secure.
+**Not changed:** the additional section: by the owner's decision, records there that didn't validate are passed on as they came, since RFC 4035 §3.2.3 doesn't count that section for AD. Also unchanged: verdicts other than secure and what is served with them; the authority section of an answer with an empty answer section, which is what its verdict reads; which records are secure.
 
 **Consequences:**
 - In `validate` mode, an NXDOMAIN beside records of the name is SERVFAIL with EDE 6 unless one of the two ways above serves it; in `permissive` mode it is served as it came, without AD.
@@ -7736,8 +7736,8 @@ REQ: CLU-003, CLU-004, CLU-005, FLT-004, OBS-015, API-002.
 **Alternatives considered:**
 - *Set the code to NOERROR:* the records would support it, but it is the validator rewriting what an upstream said, where asking again already recovers the answer.
 - *Count the authority section into the verdict:* one unsigned record beside a good answer would then cost it AD, or the answer.
-- *Leave out the additional section's unproven records too:* AD says nothing of them, and a client that needs one has to validate it itself.
+- *Leave out the additional section's unproven records too:* not done, by the owner's decision: AD says nothing of them, and a client that needs one has to validate it itself.
 
-**Verification:** unit `dns_011_a_response_code_must_fit_the_answers_records`, `dns_011_only_proven_records_stay_beside_a_secure_answer`; offline (`tests/dnssec_multisig/ad_flag.rs`, NSEC and NSEC3, forwarded and `recursive://`): `dns_011_nxdomain_beside_records_of_its_name_is_bogus`, `dns_011_a_chain_answer_with_an_unfitting_code_is_validated_link_by_link`, `dns_011_an_error_response_code_gets_no_ad`, `dns_011_unproven_authority_records_are_left_out_of_a_secure_answer`, `dns_011_proven_authority_records_stay_in_a_secure_answer`. Live, in `validate` mode: 142 real names (signed, unsigned, negative, CNAME, wildcard and broken ones), each with and without DO, through `recursive://`, `1.1.1.1`, `8.8.8.8` and `9.9.9.9`, beside a build without these rules: no difference in status or AD that stayed over repeated cold runs. The one record seen left out was a signature that `9.9.9.9` sent without its record set.
+**Verification:** unit `dns_011_a_response_code_must_fit_the_answers_records`, `dns_011_only_proven_records_stay_beside_a_secure_answer`, `dns_011_a_cname_answers_a_ds_question_in_a_noerror_answer_only`; offline (`tests/dnssec_multisig/ad_flag.rs`, NSEC and NSEC3, forwarded and `recursive://`): `dns_011_nxdomain_beside_records_of_its_name_is_bogus`, `dns_011_a_chain_answer_with_an_unfitting_code_is_validated_link_by_link`, `dns_011_an_error_response_code_gets_no_ad`, `dns_011_unproven_authority_records_are_left_out_of_a_secure_answer`, `dns_011_proven_authority_records_stay_in_a_secure_answer`, `dns_011_a_ds_question_at_an_alias_gets_no_ad_under_nxdomain`. Live, in `validate` mode: 142 real names (signed, unsigned, negative, CNAME, wildcard and broken ones), each with and without DO, through `recursive://`, `1.1.1.1`, `8.8.8.8` and `9.9.9.9`, beside a build without these rules: no difference in status or AD that stayed over repeated cold runs. The one record seen left out was a signature that `9.9.9.9` sent without its record set.
 
 REQ: DNS-011, NFR-004.
