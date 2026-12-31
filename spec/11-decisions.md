@@ -7707,3 +7707,37 @@ REQ: DNS-011, NFR-004.
 **Verification:** unit `takeover.rs` (`clu_005_only_a_primary_that_followed_another_waits`, `flt_004_a_current_copy_is_the_inherited_content_or_one_confirmed_since`, `flt_004_disabling_removing_and_adding_lists`, `clu_005_the_takeover_survives_a_restart_and_ends_with_an_own_snapshot`, `flt_004_a_download_with_far_fewer_rules_counts_when_served_again`, `flt_004_edited_lists_and_held_downloads`, `clu_005_a_follower_compiles_nothing`), `lists.rs` (`clu_005_the_compile_waits_and_then_compiles`, `clu_005_lists_compile_refuses_while_it_waits`, `clu_005_a_follower_compiles_nothing`, `clu_005_starting_the_lists_records_the_takeover_first`, `clu_005_a_write_made_while_waiting_says_so`), `health.rs` `clu_005_a_filter_that_waits_for_lists_is_degraded_and_names_them`, `fetch` `flt_004_a_list_asked_for_is_refreshed_once_ahead_of_its_schedule`; end to end `deploy/cluster/promotion-lists-e2e.sh` (a source down at the takeover; a node promoted again with old copies, with a source down and with all answering; a download with no rules and a much shorter one; a waiting primary that steps down with an unreadable config file).
 
 REQ: CLU-003, CLU-004, CLU-005, FLT-004, OBS-015, API-002.
+
+## ADR-336 — AD speaks for the response code and for the authority section too (Proposed)
+
+**Context:** DNS-011. RFC 4035 §3.2.3: a resolver sets AD only when it considers every record set of the answer and authority sections authentic. Signatures are over record sets, never over a message's response code. The verdict (ADR-098) was the weakest proof of the answer section's records, and of the authority section's only when the answer section is empty.
+
+**Decision:** on cache misses, in `validate` and `permissive` mode alike:
+1. **The response code has to fit a secure answer's records** (class IN; before ADR-195's rule):
+   - NOERROR: as before.
+   - NXDOMAIN says that the last name it is about doesn't exist (RFC 6604). When the answer section has records at that name, the answer is **bogus**. That name is the end of the CNAME chain from the question name, and the question name itself for CNAME, ANY, NSEC and RRSIG, which follow no chain. A signature alone is no record there (except for a question for RRSIG). NXDOMAIN after a CNAME chain whose last name has no records is left as it was: it is a denial, judged by its own proof.
+   - Any other code: **indeterminate**.
+   - The last answer of link-by-link validation (ADR-188) gives the served answer its code, and is held to the same rule: one that doesn't fit ends the walk.
+2. **A secure answer's authority section keeps only what the verdict counts as secure:** secure records, and the unused signatures of record sets that are proven (ADR-334). Everything else is left out, before the answer is cached and whatever the client set.
+
+**Why bogus for NXDOMAIN:** the records show that the name exists, so the code is a denial that its proof can't support, which is bogus already for a denial without records beside it. Indeterminate would still tell the client that there is no such name. Being bogus, such an answer gets what every bogus one gets: a chain is validated link by link (ADR-188), the question is asked again at another member (ADR-201), and either can serve the answer with the code that fits.
+
+**Why indeterminate for other codes:** they claim nothing about names, and a client takes them as a failure with or without AD. They are passed on as before, without AD.
+
+**Why leave records out rather than clear AD:** the authority section of an answer with records is extra. Servers and forwarders put records there that nothing signs (a delegation's NS records, say), so clearing AD would take it from good answers for records no client needs. Leaving them out keeps the answer's AD and makes it true of all that is sent with it. What a validating client does need there, the NSEC or NSEC3 records of a wildcard answer and their signatures, is proven and stays.
+
+**Not changed:** the additional section, which AD doesn't speak for (RFC 4035 §3.2.3), is passed on as it came; verdicts other than secure and what is served with them; answers with an empty answer section, whose authority section is what their verdict reads; which records are secure.
+
+**Consequences:**
+- In `validate` mode, an NXDOMAIN beside records of the name is SERVFAIL with EDE 6 unless one of the two ways above serves it; in `permissive` mode it is served as it came, without AD.
+- A secure answer with records may be shorter than the upstream's: its unproven authority records are gone for every client. The cache takes the entry's TTL from the records kept.
+- Cost: cache misses with validation on only. For a secure answer, one comparison of the code and one pass over the authority section, without an allocation when all of it is secure.
+
+**Alternatives considered:**
+- *Set the code to NOERROR:* the records would support it, but it is the validator rewriting what an upstream said, where asking again already recovers the answer.
+- *Count the authority section into the verdict:* one unsigned record beside a good answer would then cost it AD, or the answer.
+- *Leave out the additional section's unproven records too:* AD says nothing of them, and a client that needs one has to validate it itself.
+
+**Verification:** unit `dns_011_a_response_code_must_fit_the_answers_records`, `dns_011_only_proven_records_stay_beside_a_secure_answer`; offline (`tests/dnssec_multisig/ad_flag.rs`, NSEC and NSEC3, forwarded and `recursive://`): `dns_011_nxdomain_beside_records_of_its_name_is_bogus`, `dns_011_a_chain_answer_with_an_unfitting_code_is_validated_link_by_link`, `dns_011_an_error_response_code_gets_no_ad`, `dns_011_unproven_authority_records_are_left_out_of_a_secure_answer`, `dns_011_proven_authority_records_stay_in_a_secure_answer`. Live, in `validate` mode: 142 real names (signed, unsigned, negative, CNAME, wildcard and broken ones), each with and without DO, through `recursive://`, `1.1.1.1`, `8.8.8.8` and `9.9.9.9`, beside a build without these rules: no difference in status or AD that stayed over repeated cold runs. The one record seen left out was a signature that `9.9.9.9` sent without its record set.
+
+REQ: DNS-011, NFR-004.

@@ -387,6 +387,12 @@ negative_trust_anchors = ["corp.example"]   # internal zones that aren't signed
   query's header bits into its answers makes every answer carry AD (the case RFC 4035 §4.6
   describes). Where that matters, turn validation on: then only answers validated here carry
   AD.
+- **What AD speaks for:** signatures cover records, not the response code, so both have to
+  agree. An NXDOMAIN that comes with records of the name it says doesn't exist is refused like
+  any broken answer, and an answer with another error code is passed on without AD. In an answer
+  with AD, the authority section holds only records that validated: others that an upstream put
+  there are left out. The additional section is passed on as it came; AD says nothing of it
+  (RFC 4035 §3.2.3).
 - **Signed but broken** (forged, expired, or tampered): SERVFAIL with Extended DNS Error 6
   (DNSSEC Bogus). In `permissive` mode it's answered anyway and only counted, which is
   useful for trying validation out.

@@ -30,6 +30,11 @@ use telltale_upstream::{
 };
 use tokio::net::UdpSocket;
 
+/// ADR-336 — answers changed on their way from the fake upstream, in the same signed zone.
+#[path = "dnssec_multisig/ad_flag.rs"]
+mod ad_flag;
+use ad_flag::Forge;
+
 /// What the signatures of the sets a test picks ([`Sets`]) are like.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Sigs {
@@ -93,6 +98,8 @@ struct Shape {
     keys: usize,
     sigs: Sigs,
     sets: Sets,
+    /// What is changed in an answer after the zone made it.
+    forge: Forge,
 }
 
 const SHAPE: Shape = Shape {
@@ -101,6 +108,7 @@ const SHAPE: Shape = Shape {
     keys: 3,
     sigs: Sigs::Good,
     sets: Sets::Every,
+    forge: Forge::None,
 };
 
 /// Both kinds of denial, forwarded and recursive.
@@ -526,6 +534,12 @@ impl Zones {
                 Self::add_authority(m, self.denial(&n("*.test."), true));
                 return;
             };
+            if qtype == RecordType::ANY {
+                for (_, data) in sets {
+                    m.add_answers(self.signed(vec![record(&name, data.clone())]));
+                }
+                return;
+            }
             let asked = sets
                 .iter()
                 .find(|(t, _)| *t == qtype)
@@ -580,6 +594,7 @@ async fn serve(z: Arc<Zones>) -> (std::net::SocketAddr, tokio::task::JoinHandle<
             m.metadata.recursion_available = true;
             m.add_query(question);
             z.answer(&mut m, &qn, qt);
+            z.shape.forge.apply(&z, &mut m, &qn, qt);
             let mut edns = Edns::new();
             edns.set_dnssec_ok(true);
             edns.set_max_payload(4096);
@@ -615,6 +630,24 @@ type Got = (Option<Verdict>, bool, u16);
 
 /// One validated lookup of a fresh zone, validator and group.
 async fn lookup(shape: Shape, name: &str, qtype: u16) -> Got {
+    match served(shape, name, qtype, (true, true)).await {
+        Some((v, m)) => (
+            Some(v),
+            m.as_ref().is_some_and(|m| m.metadata.authentic_data),
+            m.map_or(0, |m| u16::from(m.metadata.response_code)),
+        ),
+        None => (None, false, 0),
+    }
+}
+
+/// The verdict and the answer as served to a client that set DO and AD as `client` says (`None`:
+/// no answer; an answer without bytes has no message).
+async fn served(
+    shape: Shape,
+    name: &str,
+    qtype: u16,
+    client: (bool, bool),
+) -> Option<(Verdict, Option<Message>)> {
     let zones = Arc::new(Zones::new(shape));
     let public = zones.root_key.public_key().public_bytes().to_vec();
     let (addr, server) = serve(Arc::clone(&zones)).await;
@@ -661,19 +694,12 @@ async fn lookup(shape: Shape, name: &str, qtype: u16) -> Got {
         client_subnet: 0,
     };
     let r = validator
-        .resolve(&group, q, DEFAULT_BUDGET, true, true)
+        .resolve(&group, q, DEFAULT_BUDGET, client.0, client.1)
         .await;
     assert!(validator.wait_prefetch_idle(Duration::from_secs(5)).await);
     server.abort();
-    match r {
-        Ok(v) => {
-            let m = Message::from_vec(&v.bytes).ok();
-            let ad = m.as_ref().is_some_and(|m| m.metadata.authentic_data);
-            let rcode = m.map_or(0, |m| u16::from(m.metadata.response_code));
-            (Some(v.verdict), ad, rcode)
-        }
-        Err(_) => (None, false, 0),
-    }
+    r.ok()
+        .map(|v| (v.verdict, Message::from_vec(&v.bytes).ok()))
 }
 
 /// One question, what it is when nothing is wrong, and the sets its answer is made of.

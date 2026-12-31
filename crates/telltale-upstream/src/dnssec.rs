@@ -1665,7 +1665,8 @@ impl Validator {
             Ok(None) | Err(_) => return Err(ResolveError::Empty),
         };
         // REQ: DNS-011 (ADR-195) — an answer is secure only when it reaches the question.
-        let library = verdict(&response);
+        // REQ: DNS-011 (ADR-336) — and only with a response code its records allow.
+        let library = coded_verdict(verdict(&response), &response, name, q);
         // REQ: DNS-011 (ADR-203) — a denial the validation library judged insecure: the zone it is
         // in is proven unsigned by our own proof, and remembered, so that the names under it aren't
         // validated again (each costs the library a walk of its own). The answer's SOA only says
@@ -1798,6 +1799,10 @@ fn finish(
     } else {
         0
     };
+    // REQ: DNS-011 (RFC 4035 §3.2.3; ADR-336) — AD speaks for the authority section too.
+    if verdict == Verdict::Secure {
+        retain_proven(&mut message.authorities);
+    }
     tidy(&mut message, q.qtype, client_do, name);
     message.metadata.authentic_data = verdict == Verdict::Secure && (client_do || client_ad);
     message.metadata.checking_disabled = false;
@@ -2361,7 +2366,9 @@ impl Validator {
             };
             // REQ: DNS-011 (ADR-195) — the last answer holds the asked type at its name, or is a
             // denial of it there; one that is neither proves nothing.
-            if !reaches(&end, &at, qtype) {
+            // REQ: DNS-011 (ADR-336) — with a response code its records allow: it is the served
+            // answer's code.
+            if !reaches(&end, &at, qtype) || code_fault(&end, &at, qtype).is_some() {
                 return Err(NoVerdict::Fails);
             }
             let v = self
@@ -2978,6 +2985,68 @@ fn reached_verdict(verdict: Verdict, m: &mut Message, name: &Name, q: &Question)
         return Verdict::Indeterminate;
     }
     verdict
+}
+
+/// REQ: DNS-011 (RFC 4035 §3.2.3, RFC 6604; ADR-336) — what `m`'s response code makes of a secure
+/// verdict on `m`, an answer for `name` and `rtype` (class IN). Signatures are over record sets,
+/// never over the code:
+/// - NOERROR: nothing;
+/// - NXDOMAIN says that the last name it is about doesn't exist: bogus when the answer section has
+///   records there. That name is the end of the CNAME chain from `name` ([`chain_end`]); `name`
+///   itself for a question that doesn't follow one (CNAME, ANY, NSEC, RRSIG). A signature alone is
+///   no record there (but for a question for RRSIG). Without records there, the code is a denial,
+///   left to its proof (a chain loop: left to [`reaches`]);
+/// - any other code is no answer to the question: indeterminate.
+///
+/// `None`: the code allows the verdict.
+fn code_fault(m: &Message, name: &Name, rtype: RecordType) -> Option<Verdict> {
+    use RecordType::{ANY, CNAME, RRSIG};
+    match m.metadata.response_code {
+        ResponseCode::NoError => None,
+        ResponseCode::NXDomain => {
+            let denied = match rtype {
+                CNAME | ANY | RecordType::NSEC | RRSIG => name,
+                _ => chain_end(m, name)?,
+            };
+            m.answers
+                .iter()
+                .any(|r| r.name == *denied && (r.record_type() != RRSIG || rtype == RRSIG))
+                .then_some(Verdict::Bogus)
+        }
+        _ => Some(Verdict::Indeterminate),
+    }
+}
+
+/// REQ: DNS-011 (ADR-336) — `verdict`, the weakest proof of `m`'s records, as `m`'s response code
+/// allows it ([`code_fault`]): only a secure one of a question of class IN changes.
+fn coded_verdict(verdict: Verdict, m: &Message, name: &Name, q: &Question) -> Verdict {
+    if verdict != Verdict::Secure || q.qclass != 1 {
+        return verdict;
+    }
+    let Some(fault) = code_fault(m, name, RecordType::from(q.qtype)) else {
+        return verdict;
+    };
+    tracing::debug!(name = %zone_key(name), code = %m.metadata.response_code, ?fault, "DNSSEC: the response code doesn't fit the answer's records");
+    fault
+}
+
+/// REQ: DNS-011 (RFC 4035 §3.2.3; ADR-336) — leaves in `section` only what [`verdict`] counts as
+/// secure: secure records, and the unused signatures of proven record sets ([`proven_sets`],
+/// ADR-334). For the authority section of a secure answer: AD speaks for it too, and the verdict of
+/// an answer with records reads the answer section alone.
+///
+/// REQ: NFR-004 — one pass over a section whose records are all secure, allocating nothing.
+fn retain_proven(section: &mut Vec<Record>) {
+    if section.iter().all(|r| r.proof == Proof::Secure) {
+        return;
+    }
+    let proven = proven_sets(section);
+    section.retain(|r| {
+        r.proof == Proof::Secure
+            || matches!(&r.data, RData::DNSSEC(DNSSECRData::RRSIG(s))
+                if r.proof == Proof::Indeterminate
+                    && proven.contains(&(LowerName::from(&r.name), s.input().type_covered)))
+    });
 }
 
 /// REQ: DNS-011 (ADR-195) — `m`, an answer to `q` at `name`, reaches the question ([`reaches`]);
@@ -5030,6 +5099,151 @@ mod chain_tests {
             (Indeterminate, Indeterminate, Indeterminate),
         ];
         assert_eq!(got, want);
+    }
+
+    /// REQ: DNS-011 (RFC 6604; ADR-336) — what each response code makes of a secure answer: NXDOMAIN
+    /// is bogus beside records of the name it is about (the chain's end, or the question's own name
+    /// for a type that follows no CNAME), and a denial without them; an error code is
+    /// indeterminate; a verdict other than secure, and another class, stay as they are.
+    #[test]
+    #[allow(clippy::too_many_lines)] // a table
+    fn dns_011_a_response_code_must_fit_the_answers_records() {
+        use RecordType::{DNAME, TXT};
+        let www = "www.example.test.";
+        let end = "edge.example.net.";
+        let code = |answers: Vec<Record>, rcode: ResponseCode| {
+            let mut m = Message::response(0, OpCode::Query);
+            m.metadata.response_code = rcode;
+            m.answers = answers;
+            m
+        };
+        let fault = |answers: Vec<Record>, qtype: RecordType| {
+            code_fault(&code(answers, ResponseCode::NXDomain), &n(www), qtype)
+        };
+        let ds = || {
+            let data = DS::new(1, Algorithm::ED25519, DigestType::SHA256, vec![0; 32]);
+            secure(www, RData::DNSSEC(DNSSECRData::DS(data)))
+        };
+        let six = |owner: &str| secure(owner, RData::AAAA(std::net::Ipv6Addr::LOCALHOST.into()));
+        let bogus = Some(Verdict::Bogus);
+        let got = [
+            (
+                "the address at the name",
+                fault(vec![address(www)], A),
+                bogus,
+            ),
+            (
+                "the address at the chain's end",
+                fault(vec![alias(www, end), address(end)], A),
+                bogus,
+            ),
+            (
+                "another type at the chain's end",
+                fault(vec![alias(www, end), six(end)], A),
+                bogus,
+            ),
+            (
+                "a CNAME to a name without records",
+                fault(vec![alias(www, end)], A),
+                None,
+            ),
+            (
+                "the same, asked for DS",
+                fault(vec![alias(www, end)], T_DS),
+                None,
+            ),
+            ("a DS at the name", fault(vec![ds()], T_DS), bogus),
+            (
+                "a question for CNAME",
+                fault(vec![alias(www, end)], T_CNAME),
+                bogus,
+            ),
+            (
+                "a question for ANY",
+                fault(vec![alias(www, end)], ANY),
+                bogus,
+            ),
+            (
+                "a DNAME and its CNAME to a name without records",
+                fault(
+                    vec![
+                        dname("example.test.", "example.net."),
+                        alias(www, "www.example.net."),
+                    ],
+                    A,
+                ),
+                None,
+            ),
+            (
+                "a question for DNAME",
+                fault(vec![dname(www, end)], DNAME),
+                bogus,
+            ),
+            (
+                "a question for TXT, no records",
+                fault(Vec::new(), TXT),
+                None,
+            ),
+            (
+                "a CNAME loop",
+                fault(vec![alias(www, end), alias(end, www)], A),
+                None,
+            ),
+        ];
+        for (what, got, want) in got {
+            assert_eq!(got, want, "{what}");
+        }
+        for (rcode, want) in [
+            (ResponseCode::NoError, None),
+            (ResponseCode::ServFail, Some(Verdict::Indeterminate)),
+            (ResponseCode::Refused, Some(Verdict::Indeterminate)),
+            (ResponseCode::YXDomain, Some(Verdict::Indeterminate)),
+        ] {
+            let m = code(vec![address(www)], rcode);
+            assert_eq!(code_fault(&m, &n(www), A), want, "{rcode}");
+        }
+        let m = code(vec![address(www)], ResponseCode::NXDomain);
+        let q = question(www, A);
+        for v in [Verdict::Insecure, Verdict::Indeterminate, Verdict::Bogus] {
+            assert_eq!(coded_verdict(v, &m, &n(www), &q), v);
+        }
+        assert_eq!(
+            coded_verdict(Verdict::Secure, &m, &n(www), &q),
+            Verdict::Bogus
+        );
+        let chaos = Question { qclass: 3, ..q };
+        assert_eq!(
+            coded_verdict(Verdict::Secure, &m, &n(www), &chaos),
+            Verdict::Secure
+        );
+    }
+
+    /// REQ: DNS-011 (RFC 4035 §3.2.3; ADR-336) — of a section, only secure records stay, and the
+    /// unused signatures of record sets that are proven (ADR-334).
+    #[test]
+    fn dns_011_only_proven_records_stay_beside_a_secure_answer() {
+        let with = |mut r: Record, proof: Proof| {
+            r.proof = proof;
+            r
+        };
+        let apex = "example.test.";
+        let ns = |owner: &str| secure(owner, RData::NS(rdata::NS(n("ns.example.test."))));
+        let mut section = vec![
+            ns(apex),
+            with(ns("child.example.test."), Proof::Insecure),
+            with(ns("forged.example.test."), Proof::Bogus),
+            with(address("ns.example.test."), Proof::Indeterminate),
+            nsec(apex, &[NS]),
+        ];
+        retain_proven(&mut section);
+        let owners: Vec<_> = section
+            .iter()
+            .map(|r| (r.name.to_ascii(), r.record_type()))
+            .collect();
+        assert_eq!(
+            owners,
+            vec![(apex.to_owned(), NS), (apex.to_owned(), T_NSEC)]
+        );
     }
 
     /// REQ: DNS-011 (ADR-195) — an answer made indeterminate here keeps each record of its answer
