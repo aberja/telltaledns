@@ -217,6 +217,14 @@ translation, and `npm run check:i18n` (in `ui/`, and in CI) checks that every tr
 placeholders, tags, web addresses, and numbers of its English. The Languages section of
 [`ui/README.md`](ui/README.md) explains the format and the tools.
 
+- **The in-app help** (the tooltip and panel of each "?" button) is translated in
+  `docs/help/<tag>.json`, beside the English `docs/help/topics.json`: each field is a pair, English
+  then translation, and you can edit it on GitHub without any tools. The same words for page and
+  button names as in your language's pack, addresses, names, numbers and settings kept as written,
+  `""` where unsure (English is shown). A help pull request changes only that file; a partial one is
+  welcome. The guide is
+  [Translate the in-app help](https://paimonsoror.github.io/telltaledns/dev-languages.html#help).
+
 - **A new language** has an entry in `ui/src/locales/manifest.json`, with its owners: the GitHub
   accounts of the people who answer for its content, and `offered: false`. The translator adds the
   entry or asks a maintainer to add it to the branch. Ask in an issue first.

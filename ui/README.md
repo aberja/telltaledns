@@ -72,9 +72,22 @@ unchanged. Every other language is a data file fetched before the page is drawn;
 shown only if it agrees with the English it replaces, otherwise English is. Three languages are
 offered (`fr-FR`, `ru-RU` and `zh-Hans`, the entries of `src/locales/manifest.json` with
 `offered: true`); `?lang=en-XA` shows the pseudo-locale (accented, longer English) for one page load.
-The in-app help (the tooltip and panel of each "?" button) and the words the server composes (error
-details, alert text) are outside the layer: they stay in English, a pack's count of translated texts
-leaves them out, and the help is marked `lang="en"` on a page in another language.
+The words the server composes (error details, alert text) are outside the layer and stay in English.
+The in-app help is outside it too and has files of its own (below); a pack's count of translated texts
+leaves both out.
+
+**The in-app help** (`docs/help/topics.json`, the tooltip and panel of each "?" button) is translated
+in `docs/help/<tag>.json` (API-012, ADR-333): topic id, then field, then `["English", "translation"]`,
+in the order of `topics.json`. The check (`npm run check:i18n`) holds each non-empty translation to
+the agreement rule with the glossary, to the same domain names and IPv6 addresses, to the same number
+of `<`, and to at most three times its English (or 60 characters more); it reports missing, outdated
+and left-over fields and never fails on them. `node scripts/i18n.mjs sync-help <tag>` adds new fields
+and keeps an outdated translation as a third item beside the new English; `carry-help <topic> <field>`
+(maintainers) keeps translations through an edit of the English that doesn't change its meaning.
+`prebuild` writes each language's file to `assets/locales/help-<tag>-<sha8>.json` (at most 40 KiB
+gzipped, 200 KiB for all; `scripts/help-budgets.mjs`), which the page fetches when its first "?" is
+drawn (`src/lib/help-text.svelte.ts`); a field without a current translation shows the English, marked
+`lang="en"`. The completion figure does not count the help.
 
 **The language setting** (`src/lib/components/LanguageSetting.svelte`, logic in
 `src/lib/i18n/setting.ts`, API-012) is a card under Settings → Account (both detail views) and a
