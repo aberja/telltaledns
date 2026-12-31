@@ -755,6 +755,15 @@
 {/if}
 
 <style>
+  /* REQ: API-005 — a word no space can break (a domain or an ID in a preview, a long URL, the pseudo locale's run of
+     dots) wraps: without it, that word sets the width of the card or the drawer, and at 360 px everything in it reaches
+     past the window. */
+  .caption,
+  .erow-line,
+  .form,
+  .preview {
+    overflow-wrap: anywhere;
+  }
   .caption {
     margin: 10px 0 0;
   }

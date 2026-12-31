@@ -2748,6 +2748,32 @@ test('flt_019 blocked services are edited from the UI', async () => {
   }
 });
 
+// REQ: FLT-019, API-005 — a preview quotes the domains as they were typed, and no space breaks a long one: it wraps in the
+// drawer instead of widening it, when adding and when removing.
+test('flt_019 the previews of a service with a long domain fit 360 px', async () => {
+  await page.setViewportSize({ width: 360, height: 740 });
+  await page.goto('/#/groups');
+  const card = page.getByTestId('editor-service');
+  const preview = page.getByTestId('entry-preview');
+  const apply = page.getByRole('button', { name: 'Apply', exact: true });
+  const past = () => page.locator('.drawer .body').evaluate((e) => e.scrollWidth - e.clientWidth);
+
+  await card.getByRole('button', { name: 'Add service' }).click();
+  await page.getByRole('textbox', { name: 'ID', exact: true }).fill('ui_long_identifier_of_32_chars_x');
+  await page.getByRole('textbox', { name: 'Domains', exact: true }).fill('averyveryverylonghostnamelabelthatcannotbreak.e2e.test');
+  await page.getByRole('button', { name: 'Check', exact: true }).click();
+  await expect(preview).toContainText('cannotbreak');
+  expect(await past(), 'the preview of an addition').toBe(0);
+  await apply.click();
+  const row = card.getByTestId('entry-row').filter({ hasText: 'ui_long_identifier' });
+  await row.getByRole('button', { name: 'Remove' }).click();
+  await expect(preview).toContainText('cannotbreak');
+  expect(await past(), 'the preview of a removal').toBe(0);
+  await apply.click();
+  await expect(row).toHaveCount(0);
+  await page.setViewportSize({ width: 1280, height: 800 });
+});
+
 // REQ: DNS-014 (review 01 q1) — the per-client rate limit is adjusted from Settings → System
 // (checked first, then applied) and reverted to the config file's.
 test('dns_014 the rate limit is adjusted from the UI and reverted', async () => {
