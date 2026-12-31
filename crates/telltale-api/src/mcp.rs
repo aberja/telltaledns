@@ -2675,33 +2675,71 @@ fn page_services(read: &mut Value, args: &Value) -> Result<(), String> {
     Ok(())
 }
 
-/// Bytes of a service definition's rules shown on each side of a plan's preview.
+/// Bytes of a service definition's rules shown on each side of a plan's preview or a write's
+/// answer.
 const PREVIEW_RULE_BYTES: usize = 6 * 1024;
 
-/// REQ: FLT-019, AGT-009 — a service plan's preview as the agent gets it: the definitions' rule
-/// lists cut to [`PREVIEW_RULE_BYTES`], with how many there are (`rulesTotal`), so the plan is
-/// never cut mid-answer. What is added and no longer blocked is in `impact` and `warnings`.
-fn compact_service_preview(preview: &mut Value) {
+/// The same for each plan of `list_plans`, which holds several.
+const LISTED_RULE_BYTES: usize = 512;
+
+/// REQ: FLT-019, AGT-009 — a service definition's rule list cut to `room` bytes, with how many
+/// there are (`rulesTotal`).
+fn cut_service_rules(def: &mut Value, room: usize) {
+    let Some(rules) = def.get_mut("rules").and_then(Value::as_array_mut) else {
+        return;
+    };
+    let total = rules.len();
+    let mut used = 0;
+    let keep = rules
+        .iter()
+        .take_while(|r| {
+            used += json_len(r) + 1;
+            used <= room
+        })
+        .count();
+    if keep < total {
+        rules.truncate(keep);
+        def["rulesTotal"] = json!(total);
+    }
+}
+
+/// REQ: FLT-019, AGT-009 — a change of a service (a dry run's preview or a write's answer) as the
+/// agent gets it, never cut mid-answer: the definitions' rule lists cut to `room` bytes, and the
+/// TOML for Git left out when it is longer (part of it would be wrong). What is added and no
+/// longer blocked is in `impact` and `warnings`.
+fn compact_service_change(change: &mut Value, room: usize) {
     for side in ["before", "after"] {
-        let Some(rules) = preview
-            .get_mut(side)
-            .and_then(|d| d.get_mut("rules"))
-            .and_then(Value::as_array_mut)
-        else {
-            continue;
-        };
-        let total = rules.len();
-        let mut used = 0;
-        let keep = rules
-            .iter()
-            .take_while(|r| {
-                used += json_len(r) + 1;
-                used <= PREVIEW_RULE_BYTES
-            })
-            .count();
-        if keep < total {
-            rules.truncate(keep);
-            preview[side]["rulesTotal"] = json!(total);
+        if let Some(def) = change.get_mut(side) {
+            cut_service_rules(def, room);
+        }
+    }
+    let long = change
+        .get("keepInGit")
+        .and_then(Value::as_str)
+        .is_some_and(|toml| toml.len() > room);
+    if long && let Some(map) = change.as_object_mut() {
+        map.remove("keepInGit");
+        map.insert(
+            "keepInGitOmitted".into(),
+            json!(
+                "too long for this answer: the definition to keep in Git is the `[[service]]` with this ID (list_services with `id` gives its domains)"
+            ),
+        );
+    }
+}
+
+/// REQ: FLT-019, AGT-009 — a service's plan in `list_plans`: its body, preview and result, each
+/// kept short.
+fn compact_listed_plan(plan: &mut Value) {
+    if !field(plan, "path").starts_with("/api/v1/services/") {
+        return;
+    }
+    if let Some(body) = plan.get_mut("body") {
+        cut_service_rules(body, LISTED_RULE_BYTES);
+    }
+    for key in ["preview", "result"] {
+        if let Some(change) = plan.get_mut(key) {
+            compact_service_change(change, LISTED_RULE_BYTES);
         }
     }
 }
@@ -3462,7 +3500,7 @@ impl Mcp {
         };
         let mut shown = plan.preview;
         if plan.path.starts_with("/api/v1/services/") {
-            compact_service_preview(&mut shown);
+            compact_service_change(&mut shown, PREVIEW_RULE_BYTES);
         }
         let mut out = json!({"planId": plan.id, "state": plan.state, "summary": plan.summary, "preview": shown, "expiresInSeconds": crate::plans::TTL_SECS, "next": next});
         if let (Some(n), Some(o)) = (note, out.as_object_mut()) {
@@ -3567,7 +3605,10 @@ impl Mcp {
             return tool_error("sign in to use plans");
         };
         if name == "list_plans" {
-            let (ok, body) = self.get("/api/v1/plans", auth, client).await;
+            let (ok, mut body) = self.get("/api/v1/plans", auth, client).await;
+            if let Some(plans) = body.get_mut("items").and_then(Value::as_array_mut) {
+                plans.iter_mut().for_each(compact_listed_plan);
+            }
             return tool_result(body, !ok);
         }
         let Some(id) = s(args, "planId") else {
@@ -3639,6 +3680,10 @@ impl Mcp {
             "failed"
         };
         plans.finish(&id, state, body.clone());
+        let mut shown = body;
+        if plan.path.starts_with("/api/v1/services/") {
+            compact_service_change(&mut shown, PREVIEW_RULE_BYTES);
+        }
         let hint = match state {
             "stale" => {
                 Some("The configuration changed since this plan was made: make the plan again.")
@@ -3646,7 +3691,7 @@ impl Mcp {
             _ => None,
         };
         tool_result(
-            json!({"planId": id, "state": state, "summary": plan.summary, "result": body, "hint": hint}),
+            json!({"planId": id, "state": state, "summary": plan.summary, "result": shown, "hint": hint}),
             state != "applied",
         )
     }
@@ -5413,7 +5458,7 @@ mod session_eviction_tests {
         assert!(page_services(&mut read.clone(), &json!({"id": "nope"})).is_err());
 
         let mut preview = json!({"before": null, "after": {"id": "zed", "rules": many}});
-        compact_service_preview(&mut preview);
+        compact_service_change(&mut preview, PREVIEW_RULE_BYTES);
         assert_eq!(preview["after"]["rulesTotal"], 3000);
         let shown = preview["after"]["rules"].as_array().unwrap().len();
         assert!(shown > 0 && shown < 3000, "{shown}");

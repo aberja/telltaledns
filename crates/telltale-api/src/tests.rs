@@ -3553,8 +3553,9 @@ async fn flt_019_who_may_change_a_blocked_service() {
     let viewer = user_token(&app, "vic", auth::Role::Viewer);
     let reader = agent_token(&app, "reader", &["config:read"]).await;
     let lister = agent_token(&app, "lister", &["config:write:lists"]).await;
+    // It has the scope: only its group can refuse it.
     let body = serde_json::json!({"name": "kids-helper", "kind": "agent", "group": "kids",
-        "scopes": ["config:read", "config:write:clients"]});
+        "scopes": ["config:read", "config:write:clients", "config:write:lists"]});
     let (s, _, v) = send(&app, app.signed_in("POST", "/api/v1/tokens", body)).await;
     assert_eq!(s, StatusCode::CREATED, "{v}");
     let kids = v["token"].as_str().unwrap().to_owned();
@@ -3581,6 +3582,11 @@ async fn flt_019_who_may_change_a_blocked_service() {
             let (s, _, v) = send(&app, call(method, token)).await;
             assert_eq!(s, StatusCode::FORBIDDEN, "{method}: {v}");
         }
+        let (_, _, v) = send(&app, call(method, &kids)).await;
+        assert!(
+            v.to_string().contains("restricted to group"),
+            "{method}: {v}"
+        );
         assert_eq!(writes(), if method == "PUT" { 0 } else { 2 });
         for token in [&operator, &lister] {
             // The fake backend records the write and answers 503.
@@ -10143,6 +10149,63 @@ async fn api_002_config_entries_show_the_admin_only_sections_to_admins_only() {
     ] {
         assert!(!text.contains(secret), "the resource shows {secret}: {v}");
     }
+}
+
+/// A backend whose service writes answer with 1,000 rules before and after, and the TOML for Git.
+struct LargeServiceBackend {
+    inner: Fake,
+}
+
+impl Backend for LargeServiceBackend {
+    fake_reads!();
+    fn write_managed(
+        &self,
+        w: ManagedWrite,
+    ) -> BoxFuture<Result<crate::model::ConfigChange, Problem>> {
+        let applied = !w.dry_run;
+        let rules: Vec<String> = (0..1000)
+            .map(|i| format!("a-long-domain-{i:05}.example"))
+            .collect();
+        Box::pin(async move {
+            Ok(serde_json::from_value(serde_json::json!({
+                "applied": applied, "configVersion": 3,
+                "before": { "rules": rules },
+                "after": { "rules": rules },
+                "keepInGit": format!("[[service]]\nid = \"games\"\nrules = {rules:?}\n"),
+                "warnings": []
+            }))
+            .unwrap())
+        })
+    }
+}
+
+// REQ: FLT-019, AGT-007, AGT-009 — planning, applying and listing a large service change each
+// answer whole: within the cap, with the plan's state.
+#[tokio::test]
+async fn flt_019_a_large_service_change_answers_an_agent_whole() {
+    let app = app_over(Arc::new(LargeServiceBackend {
+        inner: Fake::default(),
+    }));
+    let agent = agent_token(&app, "lister", &["config:read", "config:write:lists"]).await;
+    let args = serde_json::json!({"id": "games", "rules": ["a.example"], "reason": "test"});
+    let made = mcp_call(&app, &agent, "plan_set_service", args).await;
+    let plan = &made["result"]["structuredContent"];
+    assert_eq!(plan["state"], "ready", "{made}");
+    assert_eq!(plan["preview"]["after"]["rulesTotal"], 1000);
+    assert!(plan["preview"].get("keepInGit").is_none());
+    let id = plan["planId"].as_str().unwrap().to_owned();
+    let args = serde_json::json!({ "planId": id });
+    let done = mcp_call(&app, &agent, "apply_plan", args).await;
+    let out = &done["result"]["structuredContent"];
+    assert_eq!(out["state"], "applied", "{done}");
+    assert_eq!(out["result"]["before"]["rulesTotal"], 1000);
+    assert_eq!(out["result"]["after"]["rulesTotal"], 1000);
+    assert!(out["result"]["keepInGit"].is_null());
+    assert!(out["result"]["keepInGitOmitted"].is_string());
+    let listed = mcp_call(&app, &agent, "list_plans", serde_json::json!({})).await;
+    let item = &listed["result"]["structuredContent"]["items"][0];
+    assert_eq!(item["state"], "applied", "{listed}");
+    assert_eq!(item["result"]["after"]["rulesTotal"], 1000);
 }
 
 /// A backend whose settings writes answer with a mirror address that carries a login, as a

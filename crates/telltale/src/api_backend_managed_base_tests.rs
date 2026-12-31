@@ -3596,6 +3596,39 @@ async fn clu_010_a_write_that_sets_max_backoff_secs_warns_while_a_member_runs_an
     assert_eq!(n.version(), before, "nothing was stored");
 }
 
+/// REQ: FLT-019, CLU-010 — the dry run of a service definition names the members on an earlier
+/// version, which would refuse the shared `service` key.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn flt_019_a_service_write_warns_while_a_member_runs_an_earlier_version() {
+    let (n, member) = Node::first_primary_with_member_on(config(WITH_BACKUP), "0.1.0");
+    member.seen().await;
+    let c = n
+        .api
+        .write_managed(ManagedWrite {
+            kind: ManagedKind::Service,
+            name: "games".to_owned(),
+            body: Some(json!({ "rules": ["a.example"] })),
+            dry_run: true,
+            expect: None,
+            by: "tests".to_owned(),
+            simulate: None,
+            by_admin: true,
+        })
+        .await
+        .unwrap();
+    let said: Vec<&String> = c
+        .warnings
+        .iter()
+        .filter(|w| w.starts_with("`service` isn't known to"))
+        .collect();
+    assert_eq!(said.len(), 1, "{:?}", c.warnings);
+    assert!(
+        said[0].contains(&member.node_id) && said[0].contains("(version 0.1.0)"),
+        "{}",
+        said[0]
+    );
+}
+
 /// A config file with one alert destination, `hook`, for the rules the tests below write.
 const WITH_HOOK: &str = "[[alerts.destination]]\nname = \"hook\"\ntype = \"webhook\"\nurl = \"https://hooks.example.test/x\"\n";
 
