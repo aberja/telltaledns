@@ -7524,3 +7524,24 @@ REQ: FLT-015, FLT-013, DNS-016.
 - Not changed: how queries are identified, `[[group]] networks`, and the other network lists.
 
 REQ: FLT-005, FLT-006, API-010, API-014, API-018.
+
+## ADR-330 — A delegation that shows no SOA of its own is unsigned when the parent's signed record at the name says so (Proposed)
+
+**Context:** DNS-011; GitHub issue #265. A signed parent delegates a name without a DS to servers that serve no zone of that name: they answer every question with a CNAME (the SOA question included), or with NODATA or NXDOMAIN and the parent's SOA. The validation library finds a zone cut by NS records only, so it expects the parent's signatures on those answers and calls them bogus. The unsigned-zone proof (ADR-098, ADR-184) looked for a DS denial only at names that showed an SOA of their own, so it never saw the parent's proof, and `validate` answered SERVFAIL (EDE 10, or 6). RFC 4035 §5.2 makes the parent's authenticated statement (NS, no DS) enough, whatever the child answers. The SOA question was never evidence, only a filter (ADR-098).
+
+**Decision:**
+1. In the walk of the unsigned-zone proof, a name whose SOA answer shows no SOA of its own is asked for its DS through the validating handle. It is proven unsigned only when that answer is NOERROR with an empty answer section, secure, and its NSEC owned by the name, or its NSEC3 matching the name's hash among the parent zone's (ADR-184), lists NS and neither SOA nor DS (RFC 4035 §5.2, RFC 5155 §8.9, RFC 6840 §4.4). The proof is remembered as any other (its TTL, at most 15 minutes).
+2. Nothing else counts for such a name: not an Opt-Out span that covers it (RFC 5155 §6: a span says nothing about which names exist), not the unsigned-top-level-domain case of ADR-184, not a denial that is unsigned, forged or shows no NS.
+3. No DS is asked when the SOA answer is a signed zone's: a signature owned by the name in the answer section, or, with no record of the name there, a signed SOA of a zone above it in the authority section. Only the signature's presence is read: it saves a question and can't make anything insecure. An unsigned CNAME at the name is not such an answer, whatever signs its target.
+
+**Cost:** nothing on cache hits, secure answers, or any answer that isn't bogus, timed out or an insecure denial. In a walk, at most one DS question for each name without an SOA and without a signature (the walk has at most 6), kept by the question cache (ADR-217) and counted in the validation's 2,000 (ADR-325). The question counts of every shape in the offline budget tables are unchanged.
+
+**Alternatives considered:**
+- *Ask the DS at every name without an SOA, signed or not (rule 3 left out):* one to four more questions on the CNAME chains of the budget tables, and with a member that loses a `DNSKEY` reply the extra question used up the time the retry at another member (ADR-201) needs, so an answer that was secure before stayed bogus.
+- *Ask the DS before the SOA, at every name:* also answers one narrow case, a name asked directly through a forwarder whose delegated servers give no reply to anything but address questions. It asks more questions on every walk and changes which failure cases leave time for the retry; two of the prefetch's failure tests (same verdict with the plan on and off) no longer hold. Not taken.
+- *Accept an Opt-Out span for a name without an SOA:* RFC 5155 §8.6 allows it for a delegation, but without the SOA filter any name inside a span, existing or not, would count as an unsigned zone. A separate decision.
+- *Patch the validation library:* a fork to carry.
+
+**Consequences:** such names resolve as insecure (no AD), or as the NXDOMAIN their servers give. Still refused, with a negative trust anchor as the way out: under an NSEC3 Opt-Out parent with no record of the name; where the delegated servers answer nothing to NS and SOA questions and the validation runs out of time first; and where their SOA answer is signed (a signed copy of the parent zone). A name proven this way is remembered, and names below it aren't validated for up to 15 minutes (ADR-098's trade-off).
+
+REQ: DNS-011, NFR-004.

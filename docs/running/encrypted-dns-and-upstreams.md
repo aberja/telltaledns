@@ -395,6 +395,13 @@ negative_trust_anchors = ["corp.example"]   # internal zones that aren't signed
   zone answers with its SOA record only, and TelltaleDNS takes that SOA, at the name asked, as
   the start of the zone too. It then asks for the zone's DS as usual, so only the parent's signed
   answer makes anything below it count as unsigned.
+- **Delegations whose servers hold no zone of that name:** some names are delegated without a
+  DS to a CDN or load balancer that serves no zone for them (it answers every question with a
+  CNAME, say, or with the parent's SOA), so the name shows no SOA of its own. The parent's
+  signed record at the name, listing NS and no DS, is enough to call it unsigned, and its
+  answers are served without AD. Nothing less counts for such a name: under an NSEC3 Opt-Out
+  parent (such as `.com`) with no record of the name itself, the answer is still refused, and a
+  negative trust anchor for the name is the way to resolve it.
 - **NXDOMAIN and "no such record"** answers are checked too, using the zone's NSEC or NSEC3
   proofs.
 - **Bounded:** a validation has a deadline, and asks at most 2,000 questions (ordinary names
