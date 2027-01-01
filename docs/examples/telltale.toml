@@ -60,7 +60,7 @@ dnssec_nta = true
 # Filter lists (downloaded in the background; see docs/running/blocking.md).
 [[list]]
 name = "hagezi-pro"
-url = "https://gitlab.com/hagezi/mirror/-/raw/main/dns-blocklists/adblock/pro.txt"
+url = "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/adblock/pro.txt"
 
 [[list]]
 name = "manual-allow"

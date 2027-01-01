@@ -41,7 +41,7 @@ strategy = "fastest"
 # A balanced ad and tracker blocklist (about 150k names), refreshed daily.
 [[list]]
 name = "hagezi-pro"
-url = "https://gitlab.com/hagezi/mirror/-/raw/main/dns-blocklists/adblock/pro.txt"
+url = "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/adblock/pro.txt"
 
 # On an SD-card Pi, keep the query log small (or put /var/lib/telltale on a USB SSD).
 [telemetry.qlog]

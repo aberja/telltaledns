@@ -21,15 +21,15 @@ const LISTS: &[(&str, &str)] = &[
     ),
     (
         "hagezi-pro-adblock",
-        "https://gitlab.com/hagezi/mirror/-/raw/main/dns-blocklists/adblock/pro.txt",
+        "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/adblock/pro.txt",
     ),
     (
         "hagezi-pro-wildcard",
-        "https://gitlab.com/hagezi/mirror/-/raw/main/dns-blocklists/wildcard/pro.txt",
+        "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/wildcard/pro.txt",
     ),
     (
         "hagezi-pro-onlydomains",
-        "https://gitlab.com/hagezi/mirror/-/raw/main/dns-blocklists/wildcard/pro-onlydomains.txt",
+        "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/wildcard/pro-onlydomains.txt",
     ),
     ("oisd-small", "https://small.oisd.nl/"),
     ("oisd-big-domains", "https://big.oisd.nl/domainswild2"),
@@ -100,6 +100,32 @@ async fn flt_001_real_lists_parse_cleanly() {
         }
     }
     assert!(failures.is_empty(), "{failures:?}");
+}
+
+/// REQ: FLT-020 — the suggested `HaGeZi` lists are on the author's own address, with the author's
+/// mirrors to fall back on. No network.
+#[test]
+fn flt_020_suggested_lists_are_on_the_primary_address() {
+    let presets = include_str!("../../../presets/lists.toml");
+    let urls: Vec<&str> = presets
+        .lines()
+        .filter_map(|l| l.strip_prefix("url = \"")?.strip_suffix('"'))
+        .filter(|u| u.contains("hagezi"))
+        .collect();
+    assert!(!urls.is_empty(), "no HaGeZi list is suggested");
+    for url in urls {
+        let a = MirrorTable::built_in().addresses(url, ListKind::Block, None, true);
+        assert!(
+            url.starts_with("https://raw.githubusercontent.com/hagezi/dns-blocklists/main/"),
+            "{url}"
+        );
+        assert_eq!(a.url_origin, Origin::Primary, "{url}");
+        assert_eq!(a.fallbacks.len(), 2, "{url}");
+        assert!(
+            a.fallbacks.iter().all(|f| f.origin == Origin::Mirror),
+            "{url}"
+        );
+    }
 }
 
 /// REQ: FLT-020 — the built-in mirrors answer, with copies the fetcher would take from them, for

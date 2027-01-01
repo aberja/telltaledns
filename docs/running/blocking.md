@@ -7,14 +7,12 @@ Back to [running.md](../running.md).
 ## Filter lists
 > **Status:** lists are downloaded, compiled, and **enforced** per client group, including names reached through a CNAME.
 
-> **HaGeZi lists:** the suggested ones use the author's GitLab address. A HaGeZi block list at any of the author's addresses (GitHub, jsDelivr, GitLab, Codeberg) is fetched from the others when its own fails (see [Mirrors](#mirrors)). You don't have to change a list you already have.
-
 Open **Lists → Manage lists → Suggested lists** to browse the starter blocklists, or pick one from **Start from a suggested list** inside the **Add list** drawer. Choose **Add** to enforce a list, **Add in shadow mode** to count what it would block, or **Customize…** to pre-fill the **Add list** form before checking and applying. The picker recognizes configured lists by name or URL, including lists added in a file. Each choice saves a normal list configuration with its own URL. In a GitOps cluster, add the displayed URL to a `[[list]]` entry in Git (or use **Add list** to generate the TOML snippet).
 
 ```toml
 [[list]]
 name = "hagezi-pro"                     # ID: lowercase letters, digits, - and _
-url = "https://gitlab.com/hagezi/mirror/-/raw/main/dns-blocklists/adblock/pro.txt"
+url = "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/adblock/pro.txt"
 
 [[list]]
 name = "family-allow"
@@ -99,7 +97,7 @@ These checks limit what a mirror can do; they don't make one as good as the orig
 
 **When `url` works again** it takes the list back. If its copy is older than the one in use, it is taken when that is what `url` publishes now: newer than anything `url` served before, or the same as before if the switch was less than two days ago (or two refresh intervals, if longer). Otherwise (an old copy restored, or the same one after a long absence) the list waits: up to two days behind, quietly; more, it says so, and **Refresh now** takes the older copy.
 
-**What the page shows.** A list with mirrors says **Primary** or **Mirror** and the host the copy in use came from, also when that is simply its configured address. When it came from another address than `url`, the row says since when and why. The same is in `GET /api/v1/lists` (`mirrors`, `mirrorsFrom`, `servedFrom`), in the log (`from="mirror"`; a warning when a list leaves its own address), and in the metrics `telltale_list_mirror_in_use{list}` and `telltale_list_fallback_in_use{list}`. In a cluster, replicas show the primary's state.
+**What the page shows.** A list with mirrors says **Primary** or **Mirror** and the host the copy in use came from, also when that is simply its configured address. The suggested HaGeZi lists use the author's GitHub address, so they show **Primary: raw.githubusercontent.com** while it answers; a list configured on the GitLab or Codeberg address shows **Mirror**. When it came from another address than `url`, the row says since when and why. The same is in `GET /api/v1/lists` (`mirrors`, `mirrorsFrom`, `servedFrom`), in the log (`from="mirror"`; a warning when a list leaves its own address), and in the metrics `telltale_list_mirror_in_use{list}` and `telltale_list_fallback_in_use{list}`. In a cluster, replicas show the primary's state.
 
 **Going back to an earlier version:** remove `mirrors` and `known_mirrors` from your files and saved settings first; an earlier version refuses them. That includes `mirrors = []`, which the web UI saves when **Use the built-in mirrors, if there are any** is unticked: an earlier version skips a saved list that has it, so tick the box again first.
 
@@ -247,7 +245,7 @@ Not sure a list is safe for your network? Add it in **shadow mode**: it's downlo
 ```toml
 [[list]]
 name = "hagezi-ultimate"
-url = "https://gitlab.com/hagezi/mirror/-/raw/main/dns-blocklists/wildcard/ultimate.txt"
+url = "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/wildcard/ultimate.txt"
 mode = "shadow"          # enforce (the default) or shadow
 ```
 - **What you see:** the **Lists** page marks it *shadow*, and **Would have blocked** shows, per shadow list, how many queries it would have blocked, from how many devices, the names most often, and the last one. When those are names you want gone, change `mode` to `enforce` (or edit the list on the Lists page). `GET /api/v1/analytics/shadow-lists`, the MCP tool `shadow_lists`, and `telltale_list_shadow_hits_total{list}` have the same.

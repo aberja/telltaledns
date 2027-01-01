@@ -151,7 +151,7 @@ strategy = "fastest"
 
 [[list]]
 name = "hagezi-pro"
-url = "https://gitlab.com/hagezi/mirror/-/raw/main/dns-blocklists/adblock/pro.txt"
+url = "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/adblock/pro.txt"
 ```
 
 Validate the file before starting the service (`telltale config check` takes file paths directly):
