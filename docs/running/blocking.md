@@ -7,7 +7,7 @@ Back to [running.md](../running.md).
 ## Filter lists
 > **Status:** lists are downloaded, compiled, and **enforced** per client group, including names reached through a CNAME.
 
-> **HaGeZi lists you added earlier:** their address at `raw.githubusercontent.com/hagezi/dns-blocklists/` stopped answering on 31 December 2026. TelltaleDNS now fetches such a list from the author's GitLab and Codeberg mirrors by itself (see [Mirrors](#mirrors)); the Lists page says **Mirror** beside it. You don't have to change anything.
+> **HaGeZi lists:** the suggested ones use the author's GitLab address. A HaGeZi block list at any of the author's addresses (GitHub, jsDelivr, GitLab, Codeberg) is fetched from the others when its own fails (see [Mirrors](#mirrors)). You don't have to change a list you already have.
 
 Open **Lists → Manage lists → Suggested lists** to browse the starter blocklists, or pick one from **Start from a suggested list** inside the **Add list** drawer. Choose **Add** to enforce a list, **Add in shadow mode** to count what it would block, or **Customize…** to pre-fill the **Add list** form before checking and applying. The picker recognizes configured lists by name or URL, including lists added in a file. Each choice saves a normal list configuration with its own URL. In a GitOps cluster, add the displayed URL to a `[[list]]` entry in Git (or use **Add list** to generate the TOML snippet).
 
@@ -87,19 +87,21 @@ known_mirrors = false
 
 `mirrors = []` on one list turns it off for that list; a list of your own addresses replaces the built-in ones. Both apply without a restart, and both are in the web UI (**Lists**: the list's form, and **Download and limit defaults**).
 
-**How it works.** `url` is asked first at every refresh. Another address is tried only when `url` fails (no answer, an HTTP error, a timeout) or serves something that isn't a list: not for an unchanged list, a download held after shrinking, one over the size limit, a full disk, or a proxy that is down. A copy from another address is taken only if:
+**How it works.** `url` is asked first at every refresh. Another address is tried only when `url` fails (no answer, an HTTP error, a timeout) or serves something that isn't a list: not for an unchanged list, a download held after shrinking, one over the size limit, a full disk, or a proxy that is down. A dead `url` counts as a failure (health and alerts, as for any list) also while the copy you have stays because every mirror is behind it. A copy from another address is taken only if:
 
 - it is a usable list, and it is not older than the copy you have (by the date in its header; up to 2 days older counts as a mirror lagging, and the newer copy simply stays);
-- it isn't far smaller (`max_shrink_percent`) or more than twice the size of the copy you have; **Refresh now** takes such a copy if you want it;
+- it isn't far smaller (`max_shrink_percent`) or more than twice the size of the last copy from `url`, so the limits hold in total and not only from one mirror copy to the next. **Refresh now** takes such a copy once the list's error says so, unless another address has one nearly as new as yours;
 - from a built-in mirror, it holds plain block rules only: no exceptions, no regex rules, no modifiers other than `$denyallow` and `$dnstype`, and no rule for all of `com`, `net`, `org` or `arpa`. Your own `mirrors` aren't limited.
 
-These checks limit what a mirror can do; they don't make one as good as the original. A built-in mirror that passes them could still add many names, including ones chosen to break something (up to double the rules), or leave out up to half.
+The addresses built in for a list count as the same list: changing `url` from one of them to another keeps these comparisons, and a much shorter download from the new address waits for a second look.
 
-When `url` comes back with a copy older than the one in use, the list waits and says so; **Refresh now** takes the older one.
+These checks limit what a mirror can do; they don't make one as good as the original. A built-in mirror that passes them could still add many names, including ones chosen to break something (up to double the rules), or leave out up to half. A node with no copy yet has nothing to compare with, so it takes a mirror's copy whatever its size and date.
+
+**When `url` works again** it takes the list back. If its copy is older than the one in use, it is taken when that is what `url` publishes now: newer than anything `url` served before, or the same as before if the switch was less than two days ago (or two refresh intervals, if longer). Otherwise (an old copy restored, or the same one after a long absence) the list waits: up to two days behind, quietly; more, it says so, and **Refresh now** takes the older copy.
 
 **What the page shows.** A list with mirrors says **Primary** or **Mirror** and the host the copy in use came from, also when that is simply its configured address. When it came from another address than `url`, the row says since when and why. The same is in `GET /api/v1/lists` (`mirrors`, `mirrorsFrom`, `servedFrom`), in the log (`from="mirror"`; a warning when a list leaves its own address), and in the metrics `telltale_list_mirror_in_use{list}` and `telltale_list_fallback_in_use{list}`. In a cluster, replicas show the primary's state.
 
-**Going back to an earlier version:** remove `mirrors` and `known_mirrors` from your files and saved settings first; an earlier version refuses them.
+**Going back to an earlier version:** remove `mirrors` and `known_mirrors` from your files and saved settings first; an earlier version refuses them. That includes `mirrors = []`, which the web UI saves when **Use the built-in mirrors, if there are any** is unticked: an earlier version skips a saved list that has it, so tick the box again first.
 
 ### List syntax
 Every common format works, and formats can be mixed in one list:

@@ -86,8 +86,9 @@ telltale ctl lists refresh hagezi-pro   # refresh this one list now</code></pre>
   <h3 id="mirrors">Mirrors</h3>
   <p>A URL list can have other addresses of the same list, tried when its <code>url</code> fails: <code>mirrors = ["https://…"]</code> (up to 4, https only). <b>HaGeZi's block lists need none</b>: TelltaleDNS knows the author's addresses on GitHub, GitLab and Codeberg, so a list configured at one of them can be fetched from the others, which are then addresses that aren't in your configuration. Turn that off with <code>[filter] known_mirrors = false</code>, or for one list with <code>mirrors = []</code>.</p>
   <ul>
-    <li><code>url</code> is asked first at every refresh. Another address is tried only when it fails or serves something that isn't a list.</li>
-    <li>A mirror's copy is taken only if it isn't older than the one you have, isn't far smaller or more than twice the size, and, from a built-in mirror, holds plain block rules only. These checks limit what a mirror can do: one that passes them could still add many names, targeted ones included, or leave out up to half.</li>
+    <li><code>url</code> is asked first at every refresh. Another address is tried only when it fails or serves something that isn't a list. A dead <code>url</code> still counts as a failure while your copy stays because every mirror is behind it.</li>
+    <li>A mirror's copy is taken only if it isn't older than the one you have, isn't far smaller or more than twice the size of the last copy from <code>url</code>, and, from a built-in mirror, holds plain block rules only. These checks limit what a mirror can do: one that passes them could still add many names, targeted ones included, or leave out up to half.</li>
+    <li>When <code>url</code> works again it takes the list back. A copy there that was rolled back waits for <b>Refresh now</b>.</li>
     <li>The Lists page says <b>Primary</b> or <b>Mirror</b> with the host, and why when a list isn't coming from its own address; so do the API, the log and the metrics <code>telltale_list_mirror_in_use</code> and <code>telltale_list_fallback_in_use</code>.</li>
     <li>Before going back to an earlier version, remove <code>mirrors</code> and <code>known_mirrors</code>: it refuses them.</li>
   </ul>

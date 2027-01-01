@@ -302,7 +302,7 @@
                   {#if l.servedFrom} <span class="badge {l.servedFrom.fallback ? 'warn' : 'info'}" data-testid="list-served-from">{servedText(l.servedFrom)}</span>{/if}
                   {#if advanced}<div class="muted small src" translate="no">{l.source}</div>{/if}
                   {#if l.servedFrom?.fallback}
-                    <div class="small warn-text" data-testid="list-fallback">{t('Using {host} instead; switched {when}.', { host: l.servedFrom.host, when: ago(l.servedFrom.sinceUnixSeconds) })}{#if l.servedFrom.addressError} {t('Its own address:')} <span translate="no">{l.servedFrom.addressError}</span>{/if}</div>
+                    <div class="small warn-text" data-testid="list-fallback">{t('Using {host} instead; switched {when}.', { host: l.servedFrom.host, when: ago(l.servedFrom.sinceUnixSeconds) })}{#if l.servedFrom.addressError}{' '}{t('Its own address:')} <span translate="no">{l.servedFrom.addressError}</span>{/if}</div>
                   {:else if l.servedFrom?.addressError && !l.error}
                     <div class="small warn-text" data-testid="list-own-address">{t('Its own address:')} <span translate="no">{l.servedFrom.addressError}</span></div>
                   {/if}

@@ -358,6 +358,10 @@ took over, on every node, until it has a current copy of every list in that filt
   It counts once the source has served the same content again (the next scheduled refresh, or
   **Refresh now**), as a list that shrank does at any other time. A node that had an older copy
   of its own may need it served a third time.
+- **A mirror's copy doesn't stand in for a much longer or newer list:** one that is that much
+  shorter, or was published more than two days before the filter was compiled, doesn't count,
+  however often it is confirmed. The list waits for its own address; if the mirror's copy is the one
+  you want, set `url` to the mirror.
 - **While a source doesn't answer,** the new primary goes on serving the filter it took over, and
   retries as for any failed list. A copy it downloaded the last time it was primary is not used
   in its place. There is no time limit.
@@ -379,12 +383,13 @@ A node that follows a primary compiles nothing, `telltale lists compile` include
 **Not covered:**
 
 - A node running an older version doesn't wait: upgrade every node that can become primary.
-- A list whose address no longer serves it (moved, or closed by its host) keeps the cluster
+- A list that no address of its serves any more (moved, or closed by its host) keeps the cluster
   waiting after a failover until you change the address, or disable or remove the list. Check the
   Lists page for failing lists before you need a failover.
 - A source that serves the same short content twice is believed. A list under 1,000 entries that
-  lost most, but not all, of its rules is taken at once. An older copy from a mirror, of about
-  the same size, counts as current.
+  lost most, but not all, of its rules is taken at once. A mirror's copy of about the same size,
+  published no more than two days before the filter was compiled (or with no date), counts as
+  current.
 - A `path` list counts as the new primary's own file reads, and inline rules as configured.
 - Removing a list that is waited for and adding it under another name compiles the filter before
   the new one has downloaded.

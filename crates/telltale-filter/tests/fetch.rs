@@ -2227,6 +2227,12 @@ async fn flt_020_primary_down_then_returning() {
     let m = meta_of(&f, "l");
     assert!(m.served_by.is_none() && m.primary_error.is_none() && m.mirror_since.is_none());
     assert!(m.mirror_etag.is_none() && m.etag.is_some());
+
+    a.set("github.test", 200, "! maintenance\n");
+    a.set("gitlab.test", 200, &published(12, 4));
+    assert_eq!(f.refresh_one(&s).await, Outcome::Updated);
+    assert_eq!(from_of(&f, &s), mirror("gitlab.test", true));
+    assert_eq!(meta_of(&f, "l").rules, Some(4));
 }
 
 /// REQ: FLT-020 — a list configured on a mirror shows "mirror" while all is well; then the other
@@ -2270,8 +2276,8 @@ async fn flt_020_configured_on_a_mirror() {
 }
 
 /// REQ: FLT-020 — a mirror never takes the list back in time: up to two days behind is lag (the
-/// newer copy stays, which is no failure), more is refused; nor does `url` when it returns with an
-/// older copy, until Refresh now.
+/// newer copy stays), more is refused; nor does `url` when it returns rolled back, until Refresh
+/// now.
 #[tokio::test]
 async fn flt_020_older_copies() {
     let a = Author::new().await;
@@ -2286,7 +2292,10 @@ async fn flt_020_older_copies() {
     a.set("github.test", 503, "");
     a.set("gitlab.test", 200, &published(9, 4));
     a.set("codeberg.test", 200, &published(9, 4));
-    assert_eq!(f.refresh_one(&s).await, Outcome::Unchanged);
+    let Outcome::Failed(e) = f.refresh_one(&s).await else {
+        panic!("`url` is down");
+    };
+    assert!(e.contains("503") && e.contains("stays in use"), "{e}");
     // A copy from `url`: it gets its retries; the other mirror may have a newer one.
     assert_eq!(
         a.asked(),
@@ -2301,8 +2310,8 @@ async fn flt_020_older_copies() {
     let m = meta_of(&f, "l");
     assert_eq!(m.content_hash, stored.content_hash);
     assert_eq!(m.last_success, stored.last_success, "not served again");
-    assert!(m.served_by.is_none() && m.last_error.is_none());
-    assert_eq!(m.consecutive_failures, 0);
+    assert!(m.served_by.is_none() && m.last_error.is_some());
+    assert_eq!(m.consecutive_failures, 1);
 
     a.set("gitlab.test", 200, &published(5, 4));
     a.set("codeberg.test", 200, &published(5, 4));
@@ -2318,9 +2327,9 @@ async fn flt_020_older_copies() {
     let newest = meta_of(&f, "l").content_hash;
     a.asked();
 
-    // `url` is back, five days behind: the mirrors are still asked, and the one with the stored
-    // copy keeps serving it.
-    a.set("github.test", 200, &published(15, 3));
+    // `url` is back with less than it served before: the mirrors are still asked, and the one
+    // with the stored copy keeps serving it.
+    a.set("github.test", 200, &published(5, 3));
     assert_eq!(f.refresh_one(&s).await, Outcome::Unchanged);
     assert_eq!(a.asked(), ["github.test", "gitlab.test", "codeberg.test"]);
     assert_eq!(from_of(&f, &s), mirror("codeberg.test", true));
@@ -2330,7 +2339,7 @@ async fn flt_020_older_copies() {
     let got = f.refresh_one(&s).await;
     let Outcome::Held(why) = got else {
         panic!(
-            "an older copy at url must not replace a newer one: {got:?} {:?}",
+            "a rolled back copy at url must not replace a newer one: {got:?} {:?}",
             meta_of(&f, "l")
         );
     };
@@ -2342,16 +2351,178 @@ async fn flt_020_older_copies() {
     assert_eq!(a.asked(), ["github.test", "gitlab.test", "codeberg.test"]);
     assert_eq!(meta_of(&f, "l").content_hash, newest);
     assert_eq!(meta_of(&f, "l").consecutive_failures, 0);
-    assert_eq!(f.judge(&s, published(15, 3).as_bytes()), Outcome::Held(why));
-    // A day behind is lag: nothing to say.
-    a.set("github.test", 200, &published(19, 3));
-    assert_eq!(f.refresh_one(&s).await, Outcome::Unchanged);
-    assert_eq!(meta_of(&f, "l").content_hash, newest);
-    assert!(meta_of(&f, "l").last_error.is_none());
+    assert_eq!(f.judge(&s, published(5, 3).as_bytes()), Outcome::Held(why));
 
-    a.set("github.test", 200, &published(15, 3));
     assert_eq!(f.refresh_now(&s).await, Outcome::Updated);
     assert_eq!(from_of(&f, &s), primary(false));
+}
+
+/// REQ: FLT-020 — a `url` that works again takes the list back, whatever date a mirror's copy
+/// claims: at once after a short absence, and with its next publication after a long one.
+#[tokio::test]
+async fn flt_020_a_healthy_url_wins_over_a_later_mirror_date() {
+    let a = Author::new().await;
+    a.set("github.test", 200, &published(10, 1000));
+    let tmp = tempfile::tempdir().unwrap();
+    let f = fetcher(tmp.path(), settings(), &[]);
+    let s = a.list("github.test");
+    f.refresh_one(&s).await;
+    a.set("github.test", 503, "");
+    a.set("gitlab.test", 200, &published(20, 1001));
+    assert_eq!(f.refresh_one(&s).await, Outcome::Updated);
+    assert_eq!(from_of(&f, &s), mirror("gitlab.test", true));
+    a.asked();
+
+    a.set("github.test", 200, &published(10, 1000));
+    assert_eq!(f.refresh_one(&s).await, Outcome::Updated);
+    assert_eq!(a.asked(), ["github.test"]);
+    assert_eq!(from_of(&f, &s), primary(false));
+
+    // The same after months on the mirror: `url`'s old copy waits, its next one is taken.
+    a.set("github.test", 503, "");
+    a.set("gitlab.test", 200, &published(20, 1001));
+    f.refresh_one(&s).await;
+    let mut m = meta_of(&f, "l");
+    m.mirror_since = Some(1_000);
+    f.store().save_meta("l", &m).unwrap();
+    let f = fetcher(tmp.path(), settings(), &[]);
+    a.set("github.test", 200, &published(10, 1000));
+    assert_eq!(f.refresh_one(&s).await, Outcome::Unchanged);
+    assert_eq!(from_of(&f, &s), mirror("gitlab.test", true));
+    a.set("github.test", 200, &published(11, 1000));
+    assert_eq!(f.refresh_one(&s).await, Outcome::Updated);
+    assert_eq!(from_of(&f, &s), primary(false));
+}
+
+/// REQ: FLT-020, FLT-004 — a dead `url` counts as a failure and shows its error, also while the
+/// stored copy is newer than every mirror's and stays.
+#[tokio::test]
+async fn flt_020_a_dead_url_is_a_failure_while_the_copy_stays() {
+    let a = Author::new().await;
+    a.set("github.test", 200, &published(10, 100));
+    let tmp = tempfile::tempdir().unwrap();
+    let f = fetcher(tmp.path(), settings(), &[]);
+    let s = a.list("github.test");
+    f.refresh_one(&s).await;
+    let stored = meta_of(&f, "l");
+    a.set("github.test", 503, "");
+    a.set("gitlab.test", 200, &published(9, 100));
+    a.set("codeberg.test", 200, &published(9, 100));
+    for failures in 1..=3 {
+        let got = f.refresh_one(&s).await;
+        assert!(matches!(got, Outcome::Failed(_)), "{got:?}");
+        let m = meta_of(&f, "l");
+        assert_eq!(m.consecutive_failures, failures);
+        assert!(m.last_error.as_deref().unwrap().contains("503"), "{m:?}");
+        assert_eq!(m.content_hash, stored.content_hash);
+        assert_eq!(m.last_success, stored.last_success);
+    }
+    // A mirror that has caught up ends it.
+    a.set("gitlab.test", 200, &published(11, 100));
+    assert_eq!(f.refresh_one(&s).await, Outcome::Updated);
+    assert_eq!(meta_of(&f, "l").consecutive_failures, 0);
+    assert!(meta_of(&f, "l").last_error.is_none());
+}
+
+/// REQ: FLT-020 — the size limits hold against the last copy from `url`, not from one mirror copy
+/// to the next: a mirror can't shrink or grow a list step by step.
+#[tokio::test]
+async fn flt_020_size_limits_hold_in_total() {
+    for (steps, limit) in [([1500, 750], 1500), ([6000, 12_000], 6000)] {
+        let a = Author::new().await;
+        a.set("github.test", 200, &published(1, 3000));
+        let tmp = tempfile::tempdir().unwrap();
+        let f = fetcher(tmp.path(), settings(), &[]);
+        let mut s = a.list("github.test");
+        s.max_bytes = 4 << 20;
+        f.refresh_one(&s).await;
+        a.set("github.test", 503, "");
+        a.set("gitlab.test", 200, &published(2, steps[0]));
+        assert_eq!(f.refresh_one(&s).await, Outcome::Updated);
+        a.set("gitlab.test", 200, &published(3, steps[1]));
+        let got = f.refresh_one(&s).await;
+        assert!(matches!(got, Outcome::Failed(_)), "{got:?}");
+        assert_eq!(meta_of(&f, "l").rules, Some(limit));
+    }
+}
+
+/// REQ: FLT-020 — Refresh now takes a copy of another size only after the list said so, and never
+/// while another address has the list nearly as new as the stored copy.
+#[tokio::test]
+async fn flt_020_a_press_takes_only_what_the_list_shows() {
+    let a = Author::new().await;
+    a.set("github.test", 200, &published(10, 3000));
+    let tmp = tempfile::tempdir().unwrap();
+    let f = fetcher(tmp.path(), settings(), &[]);
+    let s = a.list("github.test");
+    f.refresh_one(&s).await;
+    a.set("github.test", 503, "");
+    a.set("gitlab.test", 200, &published(11, 1));
+    a.set("codeberg.test", 200, &published(9, 3000));
+    for _ in 0..2 {
+        let got = f.refresh_now(&s).await;
+        assert!(matches!(got, Outcome::Failed(_)), "{got:?}");
+        assert_eq!(meta_of(&f, "l").rules, Some(3000));
+    }
+
+    a.set("codeberg.test", 404, "");
+    a.set("gitlab.test", 200, &published(11, 1000));
+    // The list shows nothing of this copy yet.
+    let Outcome::Failed(e) = f.refresh_now(&s).await else {
+        panic!("taken by the first press to see it");
+    };
+    assert!(e.contains("Refresh now takes it"), "{e}");
+    assert_eq!(meta_of(&f, "l").rules, Some(3000));
+    // A copy much smaller than the one shown isn't it.
+    a.set("gitlab.test", 200, &published(11, 10));
+    let got = f.refresh_now(&s).await;
+    assert!(matches!(got, Outcome::Failed(_)), "{got:?}");
+    assert_eq!(f.refresh_now(&s).await, Outcome::Updated);
+    assert_eq!(meta_of(&f, "l").rules, Some(10));
+}
+
+/// REQ: FLT-020 — `url` moved to another address the table knows the list at: a mirror's copy is
+/// still compared with the stored one.
+#[tokio::test]
+async fn flt_020_another_address_of_the_same_list_is_compared() {
+    let a = Author::new().await;
+    a.set("github.test", 200, &published(10, 3000));
+    let tmp = tempfile::tempdir().unwrap();
+    let f = fetcher(tmp.path(), settings(), &[]);
+    f.refresh_one(&a.list("github.test")).await;
+    a.set("github.test", 503, "");
+    a.set("gitlab.test", 503, "");
+    a.set("codeberg.test", 200, &published(1, 1));
+    let s = a.list("gitlab.test");
+    for _ in 0..2 {
+        let got = f.refresh_one(&s).await;
+        assert!(matches!(got, Outcome::Failed(_)), "{got:?}");
+        assert_eq!(meta_of(&f, "l").rules, Some(3000));
+    }
+    // The new `url` itself answering with far less waits for a second look, as its old one would.
+    a.set("gitlab.test", 200, &published(11, 1));
+    let got = f.refresh_one(&s).await;
+    assert!(matches!(got, Outcome::Held(_)), "{got:?}");
+    assert_eq!(meta_of(&f, "l").rules, Some(3000));
+    assert_eq!(meta_of(&f, "l").source, a.url("gitlab.test"));
+    assert_eq!(f.refresh_one(&s).await, Outcome::Updated);
+    assert_eq!(meta_of(&f, "l").rules, Some(1));
+}
+
+/// REQ: FLT-020 — a list configured on a mirror says "mirror" with the built-in mirrors off too.
+#[tokio::test]
+async fn flt_020_configured_on_a_mirror_with_mirrors_off() {
+    let a = Author::new().await;
+    a.set("gitlab.test", 200, &published(10, 3));
+    let tmp = tempfile::tempdir().unwrap();
+    let f = fetcher(tmp.path(), settings(), &[]);
+    let mut s = a.list("gitlab.test");
+    s.addresses = a
+        .table
+        .addresses(&a.url("gitlab.test"), ListKind::Block, None, false);
+    assert_eq!(s.addresses.fallbacks.len(), 0);
+    f.refresh_one(&s).await;
+    assert_eq!(from_of(&f, &s), mirror("gitlab.test", false));
 }
 
 /// REQ: FLT-020 — the checks on a mirror's copy: plain block rules only from a built-in mirror, a
@@ -2398,6 +2569,9 @@ async fn flt_020_what_a_mirror_copy_has_to_pass() {
     assert_eq!(f.refresh_now(&s).await, Outcome::Updated);
     assert_eq!(from_of(&f, &s), mirror("codeberg.test", true));
     a.set("codeberg.test", 404, "");
+    // The list has to say it before a press takes it.
+    let got = f.refresh_now(&s).await;
+    assert!(matches!(got, Outcome::Failed(_)), "{got:?}");
     assert_eq!(f.refresh_now(&s).await, Outcome::Updated);
     assert_eq!(from_of(&f, &s), mirror("gitlab.test", true));
     assert_eq!(meta_of(&f, "l").rules, Some(4));

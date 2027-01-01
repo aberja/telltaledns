@@ -39,6 +39,8 @@ test('flt_020 a row says primary or mirror, and why when the list is not on its 
   await expect(row.getByTestId('list-served-from')).toHaveText('Mirror: codeberg.org');
   await expect(row.getByTestId('list-fallback')).toContainText('Using codeberg.org instead');
   await expect(row.getByTestId('list-fallback')).toContainText('HTTP 404 Not Found');
+  // Two sentences, with a space between them.
+  await expect(row.getByTestId('list-fallback')).toContainText(/ago\. Its own address: HTTP 404/);
   await expect(page.getByTestId('lists-on-fallback')).toHaveText('1 list is downloading from another address than its own.');
 
   // No sideways scroll on a narrow screen.

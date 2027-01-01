@@ -48,9 +48,18 @@ pub struct ListAddresses {
     pub url_origin: Origin,
     /// Tried in this order when `url` fails; empty for most lists.
     pub fallbacks: Vec<Fallback>,
+    /// Every address the table knows this list at, `url` included; empty for a `url` it doesn't
+    /// know. Whether or not any of them may be fetched, they are the same list.
+    pub known: Vec<String>,
 }
 
 impl ListAddresses {
+    /// REQ: FLT-020 — whether `address` is another address of the list at `url`.
+    #[must_use]
+    pub fn same_list(&self, address: &str) -> bool {
+        self.known.iter().any(|a| a == address)
+    }
+
     /// What `address` (the `url`, or one a copy came from) is.
     #[must_use]
     pub fn origin_of(&self, url: &str, address: &str, table: &MirrorTable) -> Origin {
@@ -206,9 +215,20 @@ impl MirrorTable {
                 fallbacks.push(at(p, Origin::Primary));
             }
         }
+        let every = found
+            .and_then(|found| Some((self.family.get(found.family)?, found.path)))
+            .map_or_else(Vec::new, |(family, path)| {
+                family
+                    .primary
+                    .iter()
+                    .chain(&family.mirrors)
+                    .map(|prefix| format!("{prefix}{path}"))
+                    .collect()
+            });
         ListAddresses {
             url_origin,
             fallbacks,
+            known: every,
         }
     }
 

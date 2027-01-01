@@ -72,6 +72,19 @@ pub struct ListMeta {
     pub published: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub rules: Option<u64>,
+    /// The newest publication date `url` itself has served: whether what it serves now is older
+    /// than what it served before.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub url_published: Option<u64>,
+    /// While the copy comes from other addresses, the rule count their copies are compared with
+    /// (the last copy from `url`, or the first taken when `url` never gave one), so that the size
+    /// limits hold in total and not only from one copy to the next.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub base_rules: Option<u64>,
+    /// The rules of a copy refused for its size, while the list's error says so: what a Refresh
+    /// now may take.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub size_refused: Option<u64>,
 }
 
 impl ListMeta {
@@ -137,6 +150,9 @@ impl Store {
                 etag: None,
                 last_modified: None,
                 content_url: None,
+                url_published: None,
+                base_rules: None,
+                size_refused: None,
                 served_by: None,
                 mirror_etag: None,
                 mirror_last_modified: None,

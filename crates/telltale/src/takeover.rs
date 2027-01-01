@@ -10,7 +10,9 @@
 //!
 //! A download with no rules, or far fewer than the list had in the inherited snapshot, counts only
 //! once the source has served the same content again, as a list that shrank does anywhere else
-//! (ADR-147): this node may have no copy of its own to compare it with.
+//! (ADR-147): this node may have no copy of its own to compare it with. A copy from another address
+//! than the list's `url` that is that short, or was published more than 48 hours before the
+//! snapshot, doesn't count however often it is confirmed (FLT-020).
 //!
 //! A node that follows a primary compiles nothing at all ([`follows`]).
 //!
@@ -22,7 +24,7 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 use telltale_cluster::node::{self, Role};
-use telltale_filter::fetch::{ListMeta, Store, shrank_too_much};
+use telltale_filter::fetch::{LAG_SECS, ListMeta, Store, shrank_too_much};
 use telltale_filter::parse::{ListOptions, parse_list};
 use tracing::warn;
 
@@ -51,7 +53,8 @@ struct Mark {
 }
 
 /// Content seen once: its hash and the list's last confirmation at that moment. A later
-/// confirmation of the same content is the source serving it again.
+/// confirmation of the same content is the source serving it again (of a mirror's copy, it is only
+/// the rules already counted).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct Sighting {
     hash: String,
@@ -59,6 +62,9 @@ struct Sighting {
     /// Its rules (not counted for a held download, which isn't stored).
     #[serde(default)]
     rules: u64,
+    /// The copy counted came from another address than the list's `url`.
+    #[serde(default)]
+    mirrored: bool,
 }
 
 impl Sighting {
@@ -76,6 +82,9 @@ pub(crate) enum Why {
     /// What the source serves has `rules` rules where the inherited snapshot has `entries`
     /// entries: it waits for the source to serve the same content again.
     Short { rules: u64, entries: u64 },
+    /// REQ: FLT-020 — the copy came from another address than the list's `url`, and is far smaller
+    /// than the inherited list or published well before the snapshot: it doesn't count.
+    Mirrored { rules: u64, entries: u64 },
 }
 
 /// A list a compile waits for.
@@ -199,7 +208,12 @@ pub(crate) fn awaited(
             .iter()
             .find(|s| s.id == l.id)
             .map_or(0, |s| s.entries);
-        if let Some(why) = why_awaited(&mut m, store, &l.name, &meta, entries, max_shrink_percent) {
+        let inherited = Inherited {
+            entries,
+            created: manifest.created,
+        };
+        if let Some(why) = why_awaited(&mut m, store, &l.name, &meta, inherited, max_shrink_percent)
+        {
             out.push(Awaited {
                 name: l.name.clone(),
                 why,
@@ -212,6 +226,14 @@ pub(crate) fn awaited(
     out
 }
 
+/// What the inherited snapshot has of a list.
+#[derive(Debug, Clone, Copy)]
+struct Inherited {
+    entries: u64,
+    /// When the snapshot was compiled (unix seconds).
+    created: u64,
+}
+
 /// Why the list `name`, whose stored copy (`meta`) has other content than the inherited
 /// snapshot's, is still awaited (`None`: its copy is current).
 fn why_awaited(
@@ -219,9 +241,10 @@ fn why_awaited(
     store: &Store,
     name: &str,
     meta: &ListMeta,
-    entries: u64,
+    inherited: Inherited,
     max_shrink_percent: u8,
 ) -> Option<Why> {
+    let entries = inherited.entries;
     if let Some(hash) = &meta.held_hash
         && m.held.get(name).is_none_or(|h| h.hash != *hash)
     {
@@ -231,6 +254,7 @@ fn why_awaited(
                 hash: hash.clone(),
                 at: meta.last_success,
                 rules: 0,
+                mirrored: false,
             },
         );
     }
@@ -244,14 +268,15 @@ fn why_awaited(
     }
     // A file or inline list is short because someone edited it (ADR-147).
     let url = meta.source.starts_with("http://") || meta.source.starts_with("https://");
-    if !url || m.held.get(name).is_some_and(|h| h.served_again(meta)) {
+    // REQ: FLT-020 — serving it again is `url`'s to do: a mirror's 304 doesn't count.
+    let mirrored = meta.served_by.is_some();
+    if !url || !mirrored && m.held.get(name).is_some_and(|h| h.served_again(meta)) {
         return None;
     }
-    let seen = m
-        .counted
-        .get(name)
-        .filter(|s| meta.content_hash.as_deref() == Some(s.hash.as_str()));
-    if seen.is_some_and(|s| s.served_again(meta)) {
+    let seen = m.counted.get(name).filter(|s| {
+        meta.content_hash.as_deref() == Some(s.hash.as_str()) && s.mirrored == mirrored
+    });
+    if !mirrored && seen.is_some_and(|s| s.served_again(meta)) {
         return None;
     }
     let rules = if let Some(s) = seen {
@@ -268,11 +293,18 @@ fn why_awaited(
                 hash: meta.content_hash.clone().unwrap_or_default(),
                 at: meta.last_success,
                 rules,
+                mirrored,
             },
         );
         rules
     };
     let short = (rules == 0 && entries > 0) || shrank_too_much(entries, rules, max_shrink_percent);
+    if mirrored {
+        let old = meta
+            .published
+            .is_some_and(|p| p.saturating_add(LAG_SECS) < inherited.created);
+        return (short || old).then_some(Why::Mirrored { rules, entries });
+    }
     short.then_some(Why::Short { rules, entries })
 }
 
@@ -564,8 +596,9 @@ mod tests {
         assert!(!follows(n.dir.path()));
     }
 
-    // REQ: CLU-005, FLT-020 (ADR-335, ADR-337) — a copy that came from a mirror counts like any
-    // other: confirmed since the takeover it is current, and a short one waits to be served again.
+    // REQ: CLU-005, FLT-020 (ADR-335, ADR-337) — a mirror's copy counts when it was confirmed
+    // since the takeover and is neither far smaller than the inherited list nor published well
+    // before the snapshot; such a one doesn't count however often it is confirmed.
     #[test]
     fn flt_020_a_copy_from_a_mirror_counts_like_any_other() {
         let n = Node::new();
@@ -574,25 +607,104 @@ mod tests {
         n.snapshot(4, &[("big", &big)]);
         n.role(Role::Primary);
         note(n.dir.path());
-        let mirrored = |text: &str, at| {
+        let mirrored = |text: &str, at, published: Option<u64>| {
             n.copy("big", text, at);
             let mut meta = n.store.load_meta("big");
+            meta.published = published;
             meta.served_by = Some("https://mirror.example/big".into());
             meta.content_url = Some("https://mirror.example/big".into());
             n.store.save_meta("big", &meta).unwrap();
         };
-        mirrored(&rules(2900), 100);
+        mirrored(&rules(2900), 100, None);
         assert_eq!(n.awaited(&["big"]), NONE);
-        mirrored(&rules(100), 101);
-        assert_eq!(
-            n.why(&["big"])[0].why,
-            Why::Short {
-                rules: 100,
-                entries: 3000
+        mirrored(&rules(100), 101, None);
+        assert_eq!(n.awaited(&["big"]), ["big"]);
+        mirrored(&rules(100), 102, None);
+        assert_eq!(n.awaited(&["big"]), ["big"]);
+        // Large enough, and published in 2020.
+        mirrored(&rules(2800), 103, Some(1_577_836_800));
+        assert_eq!(n.awaited(&["big"]), ["big"]);
+        // The list's own address serving the short content is a first sighting of it.
+        n.copy("big", &rules(100), 104);
+        assert_eq!(n.awaited(&["big"]), ["big"]);
+        n.copy("big", &rules(100), 105);
+        assert_eq!(n.awaited(&["big"]), NONE);
+    }
+
+    // REQ: CLU-005, FLT-020 (ADR-335) — the fetcher and the takeover together: `url` is down and
+    // a mirror answers with one rule, then with 304; the inherited list stays.
+    #[tokio::test]
+    async fn flt_020_a_mirrors_stub_does_not_end_the_wait() {
+        use std::io::{Read as _, Write as _};
+        use std::sync::Arc;
+        use std::time::Duration;
+        use telltale_filter::fetch::{
+            Client, Fallback, FetchSettings, Fetcher, ListAddresses, ListSource, ListSpec, Origin,
+            SystemResolver,
+        };
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let mut stream = stream.unwrap();
+                let mut buf = [0u8; 4096];
+                let read = stream.read(&mut buf).unwrap_or(0);
+                let asked = String::from_utf8_lossy(&buf[..read]).to_lowercase();
+                let body = "! Last modified: 1 Jan 2020 00:00 UTC\n||only.example^\n";
+                let reply = if asked.contains("if-none-match") {
+                    "HTTP/1.1 304 Not Modified\r\nETag: \"m\"\r\nContent-Length: 0\r\n\
+                     Connection: close\r\n\r\n"
+                        .to_owned()
+                } else {
+                    format!(
+                        "HTTP/1.1 200 OK\r\nETag: \"m\"\r\nContent-Length: {}\r\n\
+                         Connection: close\r\n\r\n{body}",
+                        body.len()
+                    )
+                };
+                let _ = stream.write_all(reply.as_bytes());
             }
-        );
-        mirrored(&rules(100), 102);
-        assert_eq!(n.awaited(&["big"]), NONE);
+        });
+        let n = Node::new();
+        n.applied(1, 7);
+        n.snapshot(4, &[("big", &rules(3000))]);
+        n.role(Role::Primary);
+        note(n.dir.path());
+        let fetcher = Arc::new(Fetcher::new(
+            Store::open(n.dir.path()).unwrap(),
+            Client::new(Arc::new(SystemResolver), &[]).unwrap(),
+            FetchSettings {
+                concurrency: 1,
+                timeout: Duration::from_secs(5),
+                retries: 0,
+                backoff: Duration::from_millis(1),
+                settle: Duration::from_secs(1),
+                max_invalid_percent: 50,
+                max_shrink_percent: 50,
+            },
+        ));
+        let spec = ListSpec {
+            name: "big".into(),
+            source: ListSource::Url("http://127.0.0.1:1/big".into()),
+            refresh: Duration::from_hours(24),
+            max_bytes: 1 << 20,
+            enabled: true,
+            addresses: ListAddresses {
+                url_origin: Origin::Primary,
+                fallbacks: vec![Fallback {
+                    url: format!("http://127.0.0.1:{port}/big"),
+                    origin: Origin::Mirror,
+                    built_in: true,
+                }],
+                ..ListAddresses::default()
+            },
+        };
+        for _ in 0..3 {
+            fetcher.refresh_one(&spec).await;
+            assert_eq!(n.awaited(&["big"]), ["big"]);
+            // The takeover tells confirmations apart by their second.
+            tokio::time::sleep(Duration::from_millis(1100)).await;
+        }
     }
 
     #[test]

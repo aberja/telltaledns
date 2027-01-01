@@ -434,6 +434,16 @@ fn note_waiting(shared: &ListsShared, told: &mut Told, lists: Vec<Awaited>) -> b
                 }
             }
             Why::Missing { ask: false } => {}
+            Why::Mirrored { rules, entries } => {
+                if told.short.insert((a.name.clone(), rules)) {
+                    warn!(
+                        list = %a.name,
+                        rules,
+                        entries,
+                        "the copy from another address than the list's own is far smaller, or older, than what the filter has of it: it waits for the list's own address (to take that copy, set `url` to its address); or disable or remove the list"
+                    );
+                }
+            }
             Why::Short { rules, entries } => {
                 if told.short.insert((a.name.clone(), rules)) {
                     warn!(

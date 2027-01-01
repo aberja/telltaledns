@@ -9,9 +9,9 @@ use super::store::{ListMeta, content_hash, count_lines};
 use super::{ListSource, ListSpec};
 use crate::parse::{Action, ListOptions, Pattern, Rule, parse_list};
 
-/// A `url` or mirror copy this much older than the stored one is ordinary mirror lag: the address
-/// counts as answering, and the newer copy stays.
-pub(crate) const LAG_SECS: u64 = 48 * 3600;
+/// A `url` or mirror copy this much older than the stored one is ordinary mirror lag, not a copy
+/// rolled back: the newer copy stays.
+pub const LAG_SECS: u64 = 48 * 3600;
 /// A publication date further ahead of the clock than this is ignored.
 const FUTURE_SECS: u64 = 86_400;
 /// Stored copies with fewer rules than this may grow past twice their size.
@@ -37,12 +37,14 @@ pub struct Served {
 }
 
 /// REQ: FLT-020 — which address the stored copy of `spec` came from; `None` without a copy, for a
-/// list that isn't downloaded, and for one with no other address whose copy came from its `url`.
+/// list that isn't downloaded, and for one the table doesn't know that has no other address and
+/// whose copy came from its `url`.
 pub fn served(spec: &ListSpec, meta: &ListMeta) -> Option<Served> {
     let ListSource::Url(url) = &spec.source else {
         return None;
     };
-    if !meta.has_content() || spec.addresses.fallbacks.is_empty() && meta.served_by.is_none() {
+    let one_address = spec.addresses.fallbacks.is_empty() && spec.addresses.known.is_empty();
+    if !meta.has_content() || one_address && meta.served_by.is_none() {
         return None;
     }
     let address = meta
@@ -231,7 +233,7 @@ pub(super) fn judge_copy(
             Some(_) => {}
         }
     }
-    match meta.rules {
+    match meta.base_rules.or(meta.rules) {
         Some(stored) if other_size(stored, facts.rules, max_shrink_percent).is_some() => {
             let why = other_size(stored, facts.rules, max_shrink_percent).unwrap_or_default();
             Copy::OtherSize(facts, why)
