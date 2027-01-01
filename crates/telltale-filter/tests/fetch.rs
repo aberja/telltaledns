@@ -2481,6 +2481,131 @@ async fn flt_020_a_press_takes_only_what_the_list_shows() {
     assert_eq!(meta_of(&f, "l").rules, Some(10));
 }
 
+/// The validators each request to `host` carried, since the last call.
+fn asked_with(a: &Author, host: &str) -> Vec<Option<String>> {
+    let mut requests = a.srv.requests.lock().unwrap();
+    let got = requests
+        .iter()
+        .filter(|q| q.headers["host"].starts_with(host))
+        .map(|q| q.headers.get("if-none-match").cloned())
+        .collect();
+    requests.retain(|q| !q.headers["host"].starts_with(host));
+    got
+}
+
+/// REQ: FLT-020 — with two mirrors' copies refused for their size, the list's error says which
+/// one a Refresh now takes, and one press takes that one, whatever the order of the mirrors.
+#[tokio::test]
+async fn flt_020_one_press_takes_the_copy_the_error_names() {
+    let a = Author::new().await;
+    a.set("github.test", 200, &published(10, 3000));
+    let tmp = tempfile::tempdir().unwrap();
+    let f = fetcher(tmp.path(), settings(), &[]);
+    let s = a.list("github.test");
+    f.refresh_one(&s).await;
+    a.set("github.test", 503, "");
+    a.set("gitlab.test", 200, &published(11, 1));
+    a.set("codeberg.test", 200, &published(20, 9000));
+    // The same words when the mirrors say nothing changed.
+    for _ in 0..2 {
+        let Outcome::Failed(e) = f.refresh_one(&s).await else {
+            panic!("taken by the schedule");
+        };
+        assert_eq!(e.matches("Refresh now takes it").count(), 1, "{e}");
+        assert!(
+            e.contains("(9000 against 3000); Refresh now takes it"),
+            "{e}"
+        );
+        assert!(e.contains("(1 against 3000)"), "{e}");
+    }
+    assert_eq!(f.refresh_now(&s).await, Outcome::Updated);
+    assert_eq!(from_of(&f, &s), mirror("codeberg.test", true));
+    assert_eq!(meta_of(&f, "l").rules, Some(9000));
+}
+
+/// REQ: FLT-020 — while a mirror has the list nearly as new as the stored copy, a press takes no
+/// copy of another size: the error doesn't promise it, and what it says to do works.
+#[tokio::test]
+async fn flt_020_no_press_is_promised_while_a_mirror_lags() {
+    let a = Author::new().await;
+    a.set("github.test", 200, &published(10, 3000));
+    let tmp = tempfile::tempdir().unwrap();
+    let f = fetcher(tmp.path(), settings(), &[]);
+    let s = a.list("github.test");
+    f.refresh_one(&s).await;
+    a.set("github.test", 503, "");
+    a.set("gitlab.test", 200, &published(9, 3001));
+    a.set("codeberg.test", 200, &published(20, 9000));
+    for press in [false, true, true] {
+        let got = if press {
+            f.refresh_now(&s).await
+        } else {
+            f.refresh_one(&s).await
+        };
+        let Outcome::Failed(e) = got else {
+            panic!("{got:?}");
+        };
+        assert!(!e.contains("Refresh now takes it"), "{e}");
+        assert!(
+            e.contains("set the list's url to its address at codeberg.test"),
+            "{e}"
+        );
+        assert_eq!(meta_of(&f, "l").rules, Some(3000));
+    }
+    assert_eq!(
+        f.refresh_one(&a.list("codeberg.test")).await,
+        Outcome::Updated
+    );
+    assert_eq!(meta_of(&f, "l").rules, Some(9000));
+}
+
+/// REQ: FLT-020 — a mirror's copy that didn't replace the stored one is asked for conditionally:
+/// retries don't download it again while it stays the same.
+#[tokio::test]
+async fn flt_020_a_mirror_copy_passed_over_is_not_downloaded_again() {
+    let a = Author::new().await;
+    a.set("github.test", 200, &published(10, 3000));
+    let tmp = tempfile::tempdir().unwrap();
+    let f = fetcher(tmp.path(), settings(), &[]);
+    let s = a.list("github.test");
+    f.refresh_one(&s).await;
+    a.set("github.test", 503, "");
+    a.set("gitlab.test", 200, &published(9, 3001));
+    a.set("codeberg.test", 200, &published(9, 3002));
+    a.asked();
+    for round in 0..3 {
+        // A restart between the rounds keeps what was seen.
+        let f = fetcher(tmp.path(), settings(), &[]);
+        assert!(matches!(f.refresh_one(&s).await, Outcome::Failed(_)));
+        for host in ["gitlab.test", "codeberg.test"] {
+            let with = asked_with(&a, host);
+            assert_eq!(with.len(), 1, "{host}");
+            assert_eq!(with[0].is_some(), round > 0, "{host}, round {round}");
+        }
+    }
+    // A changed copy is downloaded and judged again.
+    a.set("gitlab.test", 200, &published(11, 3000));
+    assert_eq!(f.refresh_one(&s).await, Outcome::Updated);
+
+    // The mirror that supplied the stored copy, now with one that is refused: the refused one is
+    // what it is asked about from then on, and it still isn't taken for the stored one.
+    a.set("gitlab.test", 200, &published(12, 1));
+    a.set("codeberg.test", 404, "");
+    a.asked();
+    let mut etags = Vec::new();
+    for _ in 0..3 {
+        let Outcome::Failed(e) = f.refresh_one(&s).await else {
+            panic!("one rule taken");
+        };
+        assert!(e.contains("(1 against 3000); Refresh now takes it"), "{e}");
+        etags.push(asked_with(&a, "gitlab.test").remove(0));
+    }
+    assert_ne!(etags[0], etags[1]);
+    assert_eq!(etags[1], etags[2]);
+    assert_eq!(f.refresh_now(&s).await, Outcome::Updated);
+    assert_eq!(meta_of(&f, "l").rules, Some(1));
+}
+
 /// REQ: FLT-020 — `url` moved to another address the table knows the list at: a mirror's copy is
 /// still compared with the stored one.
 #[tokio::test]

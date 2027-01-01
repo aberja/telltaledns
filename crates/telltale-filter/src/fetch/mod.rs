@@ -30,7 +30,9 @@ pub use self::mirror::{
 };
 use self::mirror::{judge_copy, publication};
 pub use self::proxy::{Proxy, ProxyFailure};
-pub use self::store::{ListMeta, Store, content_hash, count_lines};
+pub use self::store::{
+    ListMeta, PassedOver, SizeRefused, Store, Verdict, content_hash, count_lines,
+};
 
 /// Where a list's rules come from.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -773,8 +775,10 @@ impl Fetcher {
         if others.is_empty() && own.older.is_none() {
             return Got::failed(own.why);
         }
-        let press = (trigger == Trigger::Press).then_some(shown).flatten();
-        let tried = match self.try_others(spec, url, meta, &own, press, now).await {
+        let tried = match self
+            .try_others(spec, url, meta, &own, trigger, shown, now)
+            .await
+        {
             Ok(got) => return got,
             Err(tried) => tried,
         };
@@ -797,58 +801,61 @@ impl Fetcher {
         })
     }
 
-    /// Each other address once, after `url` didn't give a usable copy (REQ: FLT-020). `press`:
-    /// the rules of the copy of another size that a Refresh now takes. `Err`: nothing settled the
-    /// refresh, and why each address didn't.
+    /// Each other address once, after `url` didn't give a usable copy (REQ: FLT-020). `shown`:
+    /// the copy the list's error says a Refresh now takes. `Err`: nothing settled the refresh,
+    /// and why each address didn't.
+    #[allow(clippy::too_many_arguments)]
     async fn try_others(
         &self,
         spec: &ListSpec,
         url: &str,
         meta: &mut ListMeta,
         own: &Own,
-        press: Option<u64>,
+        trigger: Trigger,
+        shown: Option<SizeRefused>,
         now: u64,
     ) -> Result<Got, Vec<String>> {
         let mut tried = Vec::new();
         let mut kept = false;
-        // A copy of another size, and the one a Refresh now takes.
-        let mut refused_rules = None;
-        let mut sized = None;
+        let mut sized = Vec::new();
         for f in &spec.addresses.fallbacks {
-            match self.try_other(spec, url, meta, f, &own.why, now).await {
+            // A press downloads every copy: it may take one.
+            let cached = trigger == Trigger::Schedule;
+            match self
+                .try_other(spec, url, meta, f, &own.why, cached, now)
+                .await
+            {
                 Tried::Got(got) => return Ok(got),
                 Tried::Kept => kept = true,
-                Tried::OtherSize(copy, why) => {
-                    // REQ: FLT-020 — only the copy the list already says a Refresh now takes (give
-                    // or take a day's changes), never one the press is the first to see.
-                    if sized.is_none() && press.is_some_and(|n| about_the_same(n, copy.facts.rules))
-                    {
-                        sized = Some((copy, why));
-                    } else {
-                        refused_rules.get_or_insert(copy.facts.rules);
-                        warn!(list = %spec.name, host = host_of(&f.url), "mirror copy refused: {why}");
-                        tried.push(format!("{} ({why})", host_of(&f.url)));
-                    }
-                }
+                Tried::OtherSize(other) => sized.push(other),
                 Tried::Missed(why) => tried.push(format!("{} ({why})", host_of(&f.url))),
             }
         }
-        if let Some((copy, why)) = sized {
-            // Not when another address has the list nearly as new as the stored copy.
-            if !kept {
-                warn!(
-                    list = %spec.name,
-                    host = host_of(&copy.from),
-                    "taking a mirror copy that the schedule would refuse: {why}"
-                );
-                return Ok(self
-                    .store_copy(spec, url, meta, copy, &own.why, true, now)
-                    .await);
-            }
-            refused_rules.get_or_insert(copy.facts.rules);
-            tried.push(format!("{} ({why})", host_of(&copy.from)));
+        // REQ: FLT-020 — a press takes the copy the list's error names (give or take a day's
+        // changes), never one it is the first to see, and none while another address has the list
+        // nearly as new as the stored copy.
+        if !kept
+            && trigger == Trigger::Press
+            && let Some(shown) = shown
+            && let Some(i) = sized.iter().position(|o: &OtherSize| {
+                o.url == shown.url && about_the_same(o.rules, shown.rules) && o.copy.is_some()
+            })
+            && let OtherSize {
+                why,
+                copy: Some(copy),
+                ..
+            } = sized.swap_remove(i)
+        {
+            warn!(
+                list = %spec.name,
+                host = host_of(&copy.from),
+                "taking a mirror copy that the schedule would refuse: {why}"
+            );
+            return Ok(self
+                .store_copy(spec, url, meta, *copy, &own.why, true, now)
+                .await);
         }
-        meta.size_refused = refused_rules;
+        let refused = refusals(spec, meta, sized, kept, &mut tried);
         // REQ: FLT-020 — `url` answered, with a copy that doesn't replace the stored one: the list
         // is not failing when that is mirror lag, or another address has something as new.
         if let Some((new, stored)) = own.older {
@@ -881,6 +888,8 @@ impl Fetcher {
             }
             return Ok(Got::failed(why));
         }
+        // Only here does the list's error list what each address had.
+        meta.size_refused = refused;
         Err(tried)
     }
 
@@ -970,6 +979,7 @@ impl Fetcher {
     }
 
     /// One request to another address than `url`, and what its answer makes of the list.
+    #[allow(clippy::too_many_arguments, clippy::too_many_lines)] // one answer after the other
     async fn try_other(
         &self,
         spec: &ListSpec,
@@ -977,26 +987,33 @@ impl Fetcher {
         meta: &mut ListMeta,
         f: &Fallback,
         own_error: &str,
+        cached: bool,
         now: u64,
     ) -> Tried {
         // Validators are per address; the comparisons are per list, whatever its address.
         let same = meta.is_copy_of(url);
         let same_list = is_copy_of_list(spec, meta, url);
-        let cond = if same && meta.served_by.as_deref() == Some(f.url.as_str()) {
-            Conditional {
-                etag: meta.mirror_etag.clone(),
-                last_modified: meta.mirror_last_modified.clone(),
-            }
-        } else {
-            Conditional::default()
-        };
+        let supplied = same && meta.served_by.as_deref() == Some(f.url.as_str());
+        self.fill_in(spec, meta, now).await;
+        // REQ: FLT-020 — what was made of this address's copy last time, while it still applies.
+        let against = same_list.then(|| self.judged_against(meta, f.built_in));
+        let Question {
+            seen,
+            about_seen,
+            cond,
+        } = question(meta, f, against.as_deref(), supplied, cached);
         let answer = self
             .download(&spec.name, &f.url, &cond, spec.max_bytes, 0..1)
             .await;
         let (data, etag, last_modified) = match answer {
             Ok(Response::NotModified) if !cond.is_empty() => {
-                came_from_other(meta, url, &f.url, own_error, now);
-                return Tried::Got(Got::done(Outcome::Unchanged));
+                let Some(seen) = seen.filter(|_| about_seen) else {
+                    came_from_other(meta, url, &f.url, own_error, now);
+                    return Tried::Got(Got::done(Outcome::Unchanged));
+                };
+                let verdict = seen.verdict.clone();
+                meta.passed_over.push(seen);
+                return as_before(&f.url, verdict);
             }
             Ok(Response::NotModified) => {
                 return Tried::Missed("304 to a request without validators".to_owned());
@@ -1006,9 +1023,11 @@ impl Fetcher {
                 etag,
                 last_modified,
             }) => (data, etag, last_modified),
-            Err(m) => return Tried::Missed(m.message),
+            Err(m) => {
+                meta.passed_over.extend(seen);
+                return Tried::Missed(m.message);
+            }
         };
-        self.fill_in(spec, meta, now).await;
         if same_list && meta.served_by.is_none() {
             // The stored copy is `url`'s: its date is what `url` last served.
             meta.url_published = meta.url_published.max(meta.published);
@@ -1033,6 +1052,23 @@ impl Fetcher {
             etag: etag.clone(),
             last_modified: last_modified.clone(),
         };
+        // Remembered for the next refresh, when it can be asked about.
+        let mut entry = PassedOver {
+            url: f.url.clone(),
+            etag: etag.clone(),
+            last_modified: last_modified.clone(),
+            against: String::new(),
+            verdict: Verdict::Behind,
+        };
+        let pass_over = |meta: &mut ListMeta, verdict| {
+            if let Some(against) = against
+                && (entry.etag.is_some() || entry.last_modified.is_some())
+            {
+                entry.against = against;
+                entry.verdict = verdict;
+                meta.passed_over.push(entry);
+            }
+        };
         match verdict {
             mirror::Copy::Same => {
                 came_from_other(meta, url, &f.url, own_error, now);
@@ -1040,17 +1076,47 @@ impl Fetcher {
                 meta.mirror_last_modified = last_modified;
                 Tried::Got(Got::done(Outcome::Unchanged))
             }
-            mirror::Copy::KeepStored => Tried::Kept,
+            mirror::Copy::KeepStored => {
+                pass_over(meta, Verdict::Behind);
+                Tried::Kept
+            }
             mirror::Copy::Take(facts) => Tried::Got(
                 self.store_copy(spec, url, meta, copy(facts), own_error, false, now)
                     .await,
             ),
-            mirror::Copy::OtherSize(facts, why) => Tried::OtherSize(copy(facts), why),
+            mirror::Copy::OtherSize(facts, why) => {
+                let rules = facts.rules;
+                let verdict = Verdict::OtherSize {
+                    rules,
+                    why: why.clone(),
+                };
+                pass_over(meta, verdict);
+                Tried::OtherSize(OtherSize {
+                    url: f.url.clone(),
+                    rules,
+                    why,
+                    copy: Some(Box::new(copy(facts))),
+                })
+            }
             mirror::Copy::Refused(why) => {
                 warn!(list = %spec.name, host = host_of(&f.url), "mirror copy refused: {why}");
+                pass_over(meta, Verdict::Refused { why: why.clone() });
                 Tried::Missed(why)
             }
         }
+    }
+
+    /// REQ: FLT-020 — what a copy from another address is judged against: a verdict holds while
+    /// this is the same.
+    fn judged_against(&self, meta: &ListMeta, built_in: bool) -> String {
+        format!(
+            "{} {} {} {} {} {built_in}",
+            env!("CARGO_PKG_VERSION"),
+            meta.content_hash.as_deref().unwrap_or(""),
+            meta.base_rules.or(meta.rules).unwrap_or_default(),
+            self.settings.max_shrink_percent,
+            self.settings.max_invalid_percent,
+        )
     }
 
     /// Stores a copy from another address than `url`. `accepted`: a Refresh now took it although
@@ -1154,7 +1220,8 @@ impl Fetcher {
             && before.held_hash.is_none();
         let mut kept = before;
         // REQ: FLT-020 — the error shows this press's refusal, so the next press may take it.
-        kept.size_refused = after.size_refused;
+        kept.size_refused.clone_from(&after.size_refused);
+        kept.passed_over.clone_from(&after.passed_over);
         if held {
             kept.held_hash.clone_from(&after.held_hash);
             // An earlier failed press's recheck goes too: the source answered, so there is no
@@ -1461,8 +1528,115 @@ enum Tried {
     Got(Got),
     /// An older copy than the stored one, by no more than mirror lag.
     Kept,
-    OtherSize(OtherCopy, String),
+    OtherSize(OtherSize),
     Missed(String),
+}
+
+/// What another address is asked: whether the copy passed over last time is still what it has,
+/// if that verdict still applies, else whether the copy it supplied is.
+struct Question {
+    /// The passed over copy whose verdict applies, taken out of the metadata.
+    seen: Option<PassedOver>,
+    /// `cond` are its validators: an unchanged answer means that copy.
+    about_seen: bool,
+    cond: Conditional,
+}
+
+/// REQ: FLT-020. `against`: what a verdict has to have been made against to apply; `supplied`:
+/// the stored copy came from this address; `cached`: not a press, which downloads every copy.
+fn question(
+    meta: &mut ListMeta,
+    f: &Fallback,
+    against: Option<&str>,
+    supplied: bool,
+    cached: bool,
+) -> Question {
+    let seen = meta
+        .passed_over
+        .iter()
+        .position(|p| p.url == f.url)
+        .map(|i| meta.passed_over.remove(i))
+        .filter(|p| against == Some(p.against.as_str()));
+    let about = seen.as_ref().filter(|_| cached);
+    let cond = match about {
+        Some(p) => Conditional {
+            etag: p.etag.clone(),
+            last_modified: p.last_modified.clone(),
+        },
+        None if supplied => Conditional {
+            etag: meta.mirror_etag.clone(),
+            last_modified: meta.mirror_last_modified.clone(),
+        },
+        None => Conditional::default(),
+    };
+    Question {
+        about_seen: about.is_some(),
+        seen,
+        cond,
+    }
+}
+
+/// What a passed over copy that hasn't changed still is.
+fn as_before(url: &str, verdict: Verdict) -> Tried {
+    match verdict {
+        Verdict::Behind => Tried::Kept,
+        Verdict::OtherSize { rules, why } => Tried::OtherSize(OtherSize {
+            url: url.to_owned(),
+            rules,
+            why,
+            copy: None,
+        }),
+        Verdict::Refused { why } => Tried::Missed(why),
+    }
+}
+
+/// A copy refused for its size. `copy`: absent when the address said it hasn't changed.
+struct OtherSize {
+    url: String,
+    rules: u64,
+    why: String,
+    copy: Option<Box<OtherCopy>>,
+}
+
+/// REQ: FLT-020 — adds the copies refused for their size to `tried`, and returns the one the text
+/// says a Refresh now takes: the nearest in size to what the list had. None while another address
+/// has the list nearly as new as the stored copy (`kept`): a press wouldn't take it then, and the
+/// text says what does.
+fn refusals(
+    spec: &ListSpec,
+    meta: &ListMeta,
+    sized: Vec<OtherSize>,
+    kept: bool,
+    tried: &mut Vec<String>,
+) -> Option<SizeRefused> {
+    let had = meta.base_rules.or(meta.rules).unwrap_or_default().max(1);
+    // How many times larger or smaller.
+    let far = |rules: u64| {
+        let (a, b) = (u128::from(rules.max(1)), u128::from(had));
+        a.max(b) * 1_000_000 / a.min(b)
+    };
+    let nearest = (0..sized.len()).min_by_key(|&i| far(sized[i].rules));
+    let mut promised = None;
+    for (i, other) in sized.into_iter().enumerate() {
+        let host = host_of(&other.url).to_owned();
+        let mut why = other.why;
+        if Some(i) == nearest {
+            if kept {
+                why = format!(
+                    "{why}; Refresh now doesn't take it while another address has a copy nearly as new as yours: to use it, set the list's url to its address at {host}"
+                );
+            } else {
+                why = format!("{why}; Refresh now takes it");
+                promised = Some(SizeRefused {
+                    url: other.url,
+                    rules: other.rules,
+                });
+            }
+        }
+        warn!(list = %spec.name, host = host.as_str(), "mirror copy refused: {why}");
+        tried.push(format!("{host} ({why})"));
+    }
+    promised
 }
 
 /// REQ: FLT-020 — whether the stored content is this list's: from its `url`, or from another
@@ -1496,6 +1670,7 @@ fn about_the_same(a: u64, b: u64) -> bool {
 /// The stored copy came from `url` itself.
 fn came_from_url(meta: &mut ListMeta) {
     meta.base_rules = None;
+    meta.passed_over.clear();
     meta.served_by = None;
     meta.mirror_etag = None;
     meta.mirror_last_modified = None;

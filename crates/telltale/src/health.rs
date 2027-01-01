@@ -220,7 +220,7 @@ pub(crate) fn waiting_reasons(lists: &[String]) -> Vec<HealthReason> {
             DEGRADED,
             "filter_waiting_for_lists",
             format!(
-                "the filter is still the one this node took over as primary: it has no current copy of {named}, so list and filter changes wait (make those downloads work, and use Refresh now to take a list that really is shorter; or disable or remove the list)"
+                "the filter is still the one this node took over as primary: it has no current copy of {named}, so list and filter changes wait (make those downloads work, and use Refresh now to take a list that really is shorter; a much shorter or older copy from a mirror doesn't count, also with Refresh now: to use it, set the list's url to the mirror's address; or disable or remove the list)"
             ),
             "#/lists",
         ),
@@ -975,6 +975,11 @@ mod tests {
         assert!(r[0].summary.contains("ads, malware"), "{}", r[0].summary);
         assert!(r[0].summary.contains("list and filter changes wait"));
         assert!(r[0].summary.contains("Refresh now"));
+        // REQ: FLT-020 — what works for a wait on a mirror's copy.
+        assert!(
+            r[0].summary
+                .contains("set the list's url to the mirror's address")
+        );
         assert!(r[0].summary.contains("disable or remove the list"));
         assert_eq!(r[0].link.as_deref(), Some("#/lists"));
     }

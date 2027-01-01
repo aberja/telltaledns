@@ -2433,7 +2433,7 @@
     ["{all} of all · {part} of {name}","占全部的 {all} · 占 {name} 的 {part}"]
   ],
   "says": [
-    ["The filter is still the one this node took over as primary, so list and filter changes wait until it has a current copy of: {lists}. Make those downloads work (Refresh now takes a list that really is shorter), or disable or remove the lists.","过滤器仍是本节点接任主节点时沿用的那一个，因此列表和过滤更改需要等到它获得以下列表的最新副本：{lists}。请让这些下载恢复正常（“立即刷新”可接受确实变短了的列表），或者停用或删除这些列表。"],
+    ["The filter is still the one this node took over as primary, so list and filter changes wait until it has a current copy of: {lists}. Make those downloads work (Refresh now takes a list that really is shorter), or disable or remove the lists. A much shorter or older copy from a mirror doesn’t count, also with Refresh now: to use it, set the list’s “Download from” to the mirror’s address.","过滤器仍是本节点接任主节点时沿用的那一个，因此列表和过滤更改需要等到它获得以下列表的最新副本：{lists}。请让这些下载恢复正常（“立即刷新”可接受确实变短了的列表），或者停用或删除这些列表。来自镜像的明显更短或更旧的副本不算数，使用“立即刷新”也一样：若要使用它，请将该列表的“下载地址”设为镜像的地址。"],
     ["The query log can't be written ({why}): new rows are dropped","无法写入查询日志（{why}）：新记录将被丢弃"],
     ["a write error","写入错误"],
     ["permission denied","权限被拒绝"],

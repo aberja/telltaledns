@@ -360,8 +360,9 @@ took over, on every node, until it has a current copy of every list in that filt
   of its own may need it served a third time.
 - **A mirror's copy doesn't stand in for a much longer or newer list:** one that is that much
   shorter, or was published more than two days before the filter was compiled, doesn't count,
-  however often it is confirmed. The list waits for its own address; if the mirror's copy is the one
-  you want, set `url` to the mirror.
+  however often it is confirmed, **Refresh now** included. The list waits for its own address; if
+  the mirror's copy is the one you want, set `url` to the mirror's address (then, if it is much
+  shorter, it counts once served again, as above).
 - **While a source doesn't answer,** the new primary goes on serving the filter it took over, and
   retries as for any failed list. A copy it downloaded the last time it was primary is not used
   in its place. There is no time limit.
@@ -375,7 +376,8 @@ took over, on every node, until it has a current copy of every list in that filt
   `telltale lists compile` refuses meanwhile.
 - **How to get out:** make the source answer, change the list's address to one that answers, or
   disable or remove the list. For a list that really is shorter now, press **Refresh now** on the
-  Lists page (twice, if the first press only downloads it). Disabling or removing the last list
+  Lists page (twice, if the first press only downloads it). That does nothing for a copy from a
+  mirror: set the list's `url` to the mirror's address to use it. Disabling or removing the last list
   that is waited for compiles the filter without it.
 
 A node that follows a primary compiles nothing, `telltale lists compile` included.

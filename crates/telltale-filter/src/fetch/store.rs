@@ -81,10 +81,49 @@ pub struct ListMeta {
     /// limits hold in total and not only from one copy to the next.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub base_rules: Option<u64>,
-    /// The rules of a copy refused for its size, while the list's error says so: what a Refresh
-    /// now may take.
+    /// The copy the list's error says a Refresh now takes: one refused for its size.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub size_refused: Option<u64>,
+    pub size_refused: Option<SizeRefused>,
+    /// Copies from other addresses that didn't replace the stored one, so that they aren't
+    /// downloaded again while they stay the same.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub passed_over: Vec<PassedOver>,
+}
+
+/// REQ: FLT-020 — the copy a Refresh now takes: the address it is at, and its rules.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SizeRefused {
+    pub url: String,
+    pub rules: u64,
+}
+
+/// REQ: FLT-020 — what was made of a copy at another address than `url`, and the validators to ask
+/// whether it is still the same.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PassedOver {
+    pub url: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub etag: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_modified: Option<String>,
+    /// The stored copy and the limits it was judged against: it holds while they do.
+    pub against: String,
+    pub verdict: Verdict,
+}
+
+/// Why a copy from another address didn't replace the stored one.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Verdict {
+    /// Older than the stored copy, by no more than mirror lag.
+    Behind,
+    /// Far smaller or larger than the stored copy.
+    OtherSize {
+        rules: u64,
+        why: String,
+    },
+    Refused {
+        why: String,
+    },
 }
 
 impl ListMeta {
@@ -153,6 +192,7 @@ impl Store {
                 url_published: None,
                 base_rules: None,
                 size_refused: None,
+                passed_over: Vec::new(),
                 served_by: None,
                 mirror_etag: None,
                 mirror_last_modified: None,

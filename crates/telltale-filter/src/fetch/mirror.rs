@@ -247,13 +247,11 @@ fn other_size(stored: u64, new: u64, max_shrink_percent: u8) -> Option<String> {
     let keep = 100 - u64::from(max_shrink_percent.min(100));
     if new.saturating_mul(100) < stored.saturating_mul(keep) {
         return Some(format!(
-            "it has far fewer rules than the stored copy ({new} against {stored}); Refresh now takes it"
+            "it has far fewer rules than the stored copy ({new} against {stored})"
         ));
     }
     (stored >= GROWTH_MIN_RULES && new > stored.saturating_mul(2)).then(|| {
-        format!(
-            "it has more than twice the rules of the stored copy ({new} against {stored}); Refresh now takes it"
-        )
+        format!("it has more than twice the rules of the stored copy ({new} against {stored})")
     })
 }
 
@@ -557,7 +555,7 @@ mod tests {
             let Copy::OtherSize(_, e) = judged(&meta, &dated("31 Dec 2026 09:00 UTC", n)) else {
                 panic!("{n}");
             };
-            assert!(e.contains(word) && e.contains("Refresh now"), "{e}");
+            assert!(e.contains(word), "{e}");
         }
         // A short list may grow, and may not lose most of its rules either.
         assert!(take(judged(&stored(10, None), &rules(100))));
